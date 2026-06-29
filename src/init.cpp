@@ -1,0 +1,124 @@
+#include "definitions.h"
+#include "SPI.h"
+#include "hardware/i2c.h"
+#include "hardware/spi.h"
+#include "hardware/uart.h"
+#include "hardware/gpio.h"
+#include "pico/stdio_uart.h"
+#include "pico/stdlib.h"
+#include <stdio.h>
+
+/* Globals owned by main.cpp */
+extern HardwareSPI SPI1;
+extern uint8_t  reserved_command;
+extern uint8_t  ready;
+extern int      activated_interface;
+
+/* Defined in lan.cpp */
+void init_LAN_10BASET_1S();
+
+/* --------------------------------------------------------------------------
+   Initialize UART0 as the debug serial port (routed to the picoprobe).
+   Called before any other Init() step so printf is available immediately.
+   -------------------------------------------------------------------------- */
+void init_debug_uart() {
+    stdio_uart_init_full(uart0, 115200, PIN_UART0_TX, PIN_UART0_RX);
+    sleep_ms(1);
+}
+
+/* --------------------------------------------------------------------------
+   Initialize I2C1 used for the port FRAM, RTC, and camera (all on I2C1).
+   Pins are pulled up internally; external pull-ups also present on the PCB.
+   -------------------------------------------------------------------------- */
+void init_wire1() {
+    i2c_init(i2c1, 100000);
+    gpio_set_function(PIN_I2C1_SDA, GPIO_FUNC_I2C);
+    gpio_set_function(PIN_I2C1_SCL, GPIO_FUNC_I2C);
+    gpio_pull_up(PIN_I2C1_SDA);
+    gpio_pull_up(PIN_I2C1_SCL);
+}
+
+/* --------------------------------------------------------------------------
+   Configure SPI1 pin assignments for the LAN8650 10BASE-T1S PHY.
+   TC6_Io::begin() calls SPI1.begin() internally and handles CS / RESET;
+   this function only stores the pin mapping before that call is made.
+   -------------------------------------------------------------------------- */
+void init_LAN_SPI() {
+    SPI1.setRX(PIN_LAN_MISO);
+    SPI1.setSCK(PIN_LAN_SCLK);
+    SPI1.setTX(PIN_LAN_MOSI);
+}
+
+/* --------------------------------------------------------------------------
+   Configure the GPIO lines that connect the CP to the Experiment Processor.
+   On entry the EP is held in reset with power off — the bootloader never
+   applies EP power unless explicitly commanded (UF2, UART boot, or self-test).
+   -------------------------------------------------------------------------- */
+void init_pins_to_experiment() {
+    gpio_init(PIN_EXP_PWR_EN);
+    gpio_set_dir(PIN_EXP_PWR_EN, GPIO_OUT);
+    gpio_put(PIN_EXP_PWR_EN, false);   /* EP power off */
+
+    gpio_init(PIN_EXP_RESET);
+    gpio_set_dir(PIN_EXP_RESET, GPIO_OUT);
+    gpio_put(PIN_EXP_RESET, false);    /* EP held in reset */
+
+    gpio_init(PIN_EXP_UF2_BOOT);
+    gpio_set_dir(PIN_EXP_UF2_BOOT, GPIO_IN); /* float — EP has internal pull-up */
+}
+
+/* --------------------------------------------------------------------------
+   Top-level hardware initialisation called once on bootloader entry.
+   Order matters: I2C1 must be up before init_LAN_10BASET_1S() reads the
+   network configuration from the FRAM.
+   -------------------------------------------------------------------------- */
+void Init() {
+    sleep_ms(100);
+    init_wire1();
+    init_LAN_SPI();
+    init_LAN_10BASET_1S();
+    init_pins_to_experiment();
+    printf("[ INFO  ] Init Done (I2C, SPI, LAN8650, 10BASET-1S, EXP IO)\n");
+}
+
+/* --------------------------------------------------------------------------
+   Shut down all peripherals and return GPIO pins to floating inputs before
+   jumping to the application.
+
+   The application re-initialises every peripheral it needs, so leaving any
+   peripheral running could interfere with its startup sequence. The bootloader
+   state variables are also reset so if the application somehow returns here
+   the bootloader starts cleanly.
+   -------------------------------------------------------------------------- */
+void Deinit() {
+    printf("[ INFO  ] Deinitializing. Prepare to run application...\n");
+    sleep_ms(100);
+
+    /* 1. Disable PHY IRQ before anything else */
+    gpio_set_irq_enabled(PIN_LAN_IRQ, GPIO_IRQ_EDGE_FALL, false);
+
+    /* 2. Shut down peripheral hardware */
+    spi_deinit(spi1);
+    i2c_deinit(i2c1);
+    uart_deinit(uart0);
+
+    /* 3. Return all peripheral pins to floating inputs */
+    gpio_init(PIN_UART0_TX);
+    gpio_init(PIN_UART0_RX);
+    gpio_init(PIN_I2C1_SDA);
+    gpio_init(PIN_I2C1_SCL);
+    gpio_init(PIN_LAN_MISO);
+    gpio_init(PIN_LAN_MOSI);
+    gpio_init(PIN_LAN_SCLK);
+    gpio_init(PIN_LAN_CS);
+    gpio_init(PIN_LAN_RESET);
+    gpio_init(PIN_LAN_IRQ);
+    gpio_init(PIN_EXP_PWR_EN);
+    gpio_init(PIN_EXP_RESET);
+    gpio_init(PIN_EXP_UF2_BOOT);
+
+    /* 4. Reset bootloader state */
+    reserved_command    = NO_COMMAND;
+    ready               = 1;
+    activated_interface = NO_INTERFACE;
+}

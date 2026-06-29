@@ -1,0 +1,65 @@
+#include "fram_i2c.h"
+
+/* --------------------------------------------------------------------------
+   Internal helper: write the FRAM register address, then read len bytes.
+   Uses a repeated-start (nostop=true on the write) so the bus is not
+   released between the address phase and the read phase, as required by
+   the MB85RC datasheet.
+   -------------------------------------------------------------------------- */
+static void fram_read(i2c_inst_t *i2c, uint8_t dev, uint8_t address,
+                      uint8_t *buf, size_t len) {
+    i2c_write_blocking(i2c, dev, &address, 1, true);  /* repeated start */
+    i2c_read_blocking (i2c, dev, buf, len, false);
+}
+
+/* -------------------------------------------------------------------------- */
+
+FRAM_I2C::FRAM_I2C(i2c_inst_t *i2c, uint8_t baseAddr)
+    : _i2c(i2c), _baseAddr(baseAddr) {}
+
+/* Read a single byte from the given FRAM address. */
+uint8_t FRAM_I2C::readUInt8(uint8_t address, bool page) {
+    uint8_t val = 0;
+    fram_read(_i2c, pageAddr(page), address, &val, 1);
+    return val;
+}
+
+/* Write a single byte to the given FRAM address.
+   Returns true if the I2C transaction was acknowledged. */
+bool FRAM_I2C::writeUInt8(uint8_t address, uint8_t value, bool page) {
+    uint8_t buf[2] = {address, value};
+    return i2c_write_blocking(_i2c, pageAddr(page), buf, 2, false) == 2;
+}
+
+/* Read a 16-bit big-endian value (MSB at address, LSB at address+1). */
+uint16_t FRAM_I2C::readUInt16(uint8_t address, bool page) {
+    uint8_t buf[2] = {0, 0};
+    fram_read(_i2c, pageAddr(page), address, buf, 2);
+    return (uint16_t)((buf[0] << 8) | buf[1]);
+}
+
+/* Write a 16-bit big-endian value. */
+bool FRAM_I2C::writeUInt16(uint8_t address, uint16_t value, bool page) {
+    uint8_t buf[3] = {address, (uint8_t)(value >> 8), (uint8_t)(value & 0xFF)};
+    return i2c_write_blocking(_i2c, pageAddr(page), buf, 3, false) == 3;
+}
+
+/* Read a 32-bit big-endian value (MSB at address, LSB at address+3). */
+uint32_t FRAM_I2C::readUInt32(uint8_t address, bool page) {
+    uint8_t buf[4] = {0, 0, 0, 0};
+    fram_read(_i2c, pageAddr(page), address, buf, 4);
+    return ((uint32_t)buf[0] << 24) | ((uint32_t)buf[1] << 16) |
+           ((uint32_t)buf[2] <<  8) |  (uint32_t)buf[3];
+}
+
+/* Write a 32-bit big-endian value. */
+bool FRAM_I2C::writeUInt32(uint8_t address, uint32_t value, bool page) {
+    uint8_t buf[5] = {
+        address,
+        (uint8_t)(value >> 24),
+        (uint8_t)(value >> 16),
+        (uint8_t)(value >>  8),
+        (uint8_t)(value & 0xFF)
+    };
+    return i2c_write_blocking(_i2c, pageAddr(page), buf, 5, false) == 5;
+}
