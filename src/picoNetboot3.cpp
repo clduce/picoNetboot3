@@ -117,6 +117,41 @@ void picoNetboot3_go_to_appcode() {
 }
 
 /* --------------------------------------------------------------------------
+   Sanity-check the application vector table at PICONETBOOT3_APPCODE_OFFSET
+   before it is ever handed to picoNetboot3_go_to_appcode().
+
+   On blank/erased flash the vector table reads as 0xFFFFFFFF; jumping there
+   sets MSP and PC to 0xFFFFFFFF and repoints VTOR at the same garbage table,
+   so even the hard-fault handler is garbage — the CPU locks up completely
+   with no UART output and no network stack, since Init() is never reached.
+
+   This is a plausibility check, not a cryptographic/CRC verification: it
+   confirms the initial stack pointer lands in real SRAM and the reset vector
+   lands in the app's flash region with the Thumb bit set. That is enough to
+   reject blank or grossly corrupt flash, which is the only failure mode this
+   guards against — callers must still stay in the bootloader (not jump) when
+   this returns false.
+   -------------------------------------------------------------------------- */
+bool picoNetboot3_appcode_is_valid() {
+    const uint32_t *vector_table = (const uint32_t *)(XIP_BASE + PICONETBOOT3_APPCODE_OFFSET);
+    uint32_t initial_sp    = vector_table[0];
+    uint32_t reset_handler = vector_table[1];
+
+    bool sp_ok = (initial_sp >= SRAM_BASE) &&
+                 (initial_sp <= SRAM_END) &&
+                 (initial_sp % 4u == 0u);
+
+    uint32_t app_flash_start = XIP_BASE + PICONETBOOT3_APPCODE_OFFSET;
+    uint32_t app_flash_end   = XIP_BASE + PICO_FLASH_SIZE_BYTES;
+
+    bool pc_ok = (reset_handler & 1u) &&               /* Thumb bit must be set */
+                 (reset_handler >= app_flash_start) &&
+                 (reset_handler <  app_flash_end);
+
+    return sp_ok && pc_ok;
+}
+
+/* --------------------------------------------------------------------------
    Service the 10BASE-T1S network stack and dispatch any received UDP packet.
    Called every iteration of the main loop.
    -------------------------------------------------------------------------- */
@@ -425,9 +460,16 @@ void picoNetboot3_reserved_command_handler() {
     switch (reserved_command) {
 
         case GO_TO_APPCODE_COMMAND:
-            printf("[RECEIVED] GO_TO_APPCODE_COMMAND — jumping\n");
-            Deinit();
-            picoNetboot3_go_to_appcode();
+            printf("[RECEIVED] GO_TO_APPCODE_COMMAND\n");
+            if (picoNetboot3_appcode_is_valid()) {
+                printf("[ INFO  ] Jumping to application code\n");
+                Deinit();
+                picoNetboot3_go_to_appcode();
+            } else {
+                printf("[ ERROR ] GO_TO_APPCODE_COMMAND rejected — no valid application in flash\n");
+                reserved_command = NO_COMMAND;
+                ready = 1;
+            }
             break;
 
         case PROGRAM_COMMAND: {
