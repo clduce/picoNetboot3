@@ -236,6 +236,31 @@ def program_pages(sock, ip, port, bin_data, start_address):
 
 
 # ==================================================================================
+def erase_sector(sock, ip, port, sector):
+    """
+    Send ERASE_COMMAND for the given 4 KB sector number and wait for the
+    firmware to report ready again.
+
+    No response packet is sent for this command (unlike PROGRAM_COMMAND);
+    completion is detected by polling READY_BUSY_COMMAND, same as program_pages().
+    Sectors below the app offset require a prior BOOTLOADER_UNLOCK_COMMAND.
+
+    Returns True once the target reports ready, False on lost communication.
+    """
+    packet = struct.pack("<B H", ERASE_COMMAND, sector)
+    sock.sendto(packet, (ip, port))
+
+    while True:
+        status = get_bootloader_status(sock, ip, port)
+        if status is None:
+            print("\n[!] Lost communication with target during erase.")
+            return False
+        if status == 1:
+            return True
+        time.sleep(0.010)
+
+
+# ==================================================================================
 def unlock_bootloader(sock, ip, port):
     """
     Send BOOTLOADER_UNLOCK_COMMAND with the 4-byte magic payload.
@@ -290,6 +315,12 @@ def main():
               "Run -f file.bin -b immediately after.")
     )
     parser.add_argument(
+        "--erase", type=lambda x: int(x, 0), metavar="SECTOR",
+        help=(f"Erase one 4 KB flash sector by sector number. Sectors below "
+              f"{PICONETBOOT3_APPCODE_OFFSET // FLASH_SECTOR_SIZE} (the app region) "
+              f"require --unlockbootloader run immediately beforehand.")
+    )
+    parser.add_argument(
         "--crct", action="store_true",
         help="Query the transfer CRC accumulated over the last programming session"
     )
@@ -322,8 +353,9 @@ def main():
 
     # --unlockbootloader is exclusive — no other action flags allowed
     if args.unlockbootloader:
-        other_actions = [args.file, args.bootloader, args.crct, args.crc_application,
-                         args.crc_bootloader, args.go, args.ver, args.epboot, args.selftest]
+        other_actions = [args.file, args.bootloader, args.erase is not None, args.crct,
+                         args.crc_application, args.crc_bootloader, args.go, args.ver,
+                         args.epboot, args.selftest]
         if any(other_actions):
             parser.error("--unlockbootloader must be used alone (only -i and -p are allowed with it).")
 
@@ -332,8 +364,9 @@ def main():
         parser.error("-b/--bootloader requires -f/--file.")
 
     # At least one action must be specified
-    if not any([args.file, args.unlockbootloader, args.crct, args.crc_application,
-                args.crc_bootloader, args.go, args.ver, args.epboot, args.selftest]):
+    if not any([args.file, args.unlockbootloader, args.erase is not None, args.crct,
+                args.crc_application, args.crc_bootloader, args.go, args.ver,
+                args.epboot, args.selftest]):
         parser.error("Provide at least one action flag.")
 
     # ==========================================
@@ -398,6 +431,16 @@ def main():
             print("[!] Unlock failed (wrong magic or no response).")
             sys.exit(1)
         sys.exit(0)
+
+    # ==========================================
+    # Sector erase
+    # ==========================================
+    if args.erase is not None:
+        print(f"[*] Erasing sector {args.erase} (0x{args.erase * FLASH_SECTOR_SIZE:08X})...")
+        if erase_sector(sock, args.ip, args.port, args.erase):
+            print("[+] Erase complete.")
+        else:
+            sys.exit(1)
 
     # ==========================================
     # Flash programming (-f, with optional -b for bootloader region)
