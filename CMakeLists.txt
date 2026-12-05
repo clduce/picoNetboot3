@@ -57,6 +57,8 @@ add_executable(${CMAKE_PROJECT_NAME}
     src/fram_i2c.cpp
     src/picoNetboot3.cpp
     src/selftest.cpp
+    src/board.cpp
+    src/psram.cpp
     ${TC6_LIB_SOURCES}
 )
 

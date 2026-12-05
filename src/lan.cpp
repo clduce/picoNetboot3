@@ -7,6 +7,7 @@
 #include "T1SMacSettings.h"
 #include "hardware/gpio.h"
 #include <stdio.h>
+#include <string.h>
 
 /* Globals owned by main.cpp */
 extern FRAM_I2C                      fram_memory;
@@ -15,16 +16,37 @@ extern TC6::TC6_Arduino_10BASE_T1S   t1s_phy;
 extern Arduino_10BASE_T1S_UDP        udp_server;
 
 /* --------------------------------------------------------------------------
-   Read four consecutive FRAM bytes starting at start_address and return
-   them as an IPAddress (big-endian, octet 0 first).
-   Used to retrieve IP address, subnet mask, and gateway from the FRAM map.
+   Network settings, read from the port EEPROM (the code calls it "FRAM").
+   If any read fails (NACK or timeout) every field falls back to the
+   defaults in definitions.h, so the bootloader stays reachable even when
+   the EEPROM or the I2C bus is dead. Returns true if the EEPROM was used.
    -------------------------------------------------------------------------- */
-IPAddress get_octets_from_FRAM(uint8_t start_address) {
-    uint8_t b0 = fram_memory.readUInt8(start_address + 0);
-    uint8_t b1 = fram_memory.readUInt8(start_address + 1);
-    uint8_t b2 = fram_memory.readUInt8(start_address + 2);
-    uint8_t b3 = fram_memory.readUInt8(start_address + 3);
-    return IPAddress(b0, b1, b2, b3);
+struct NetSettings {
+    uint8_t ip[4], mask[4], gw[4];
+    uint8_t plca_node_id, plca_max_nodes;
+};
+
+static bool read_net_settings(NetSettings &n) {
+    uint8_t ipblock[12];   /* IP, subnet mask, gateway: FRAM 0..11 */
+    uint8_t plca[2];       /* node ID, max nodes: FRAM 16..17 */
+    bool ok = fram_memory.readBytes(FRAM_IP_OCTET_0, ipblock, sizeof(ipblock)) &&
+              fram_memory.readBytes(FRAM_PLCA_NODE_ID, plca, sizeof(plca));
+    if (ok) {
+        memcpy(n.ip,   &ipblock[FRAM_IP_OCTET_0],          4);
+        memcpy(n.mask, &ipblock[FRAM_SUBNET_MASK_OCTET_0], 4);
+        memcpy(n.gw,   &ipblock[FRAM_GATEWAY_OCTET_0],     4);
+        n.plca_node_id   = plca[0];
+        n.plca_max_nodes = plca[1];
+        return true;
+    }
+    static const NetSettings defaults = {
+        {DEFAULT_IP_0, DEFAULT_IP_1, DEFAULT_IP_2, DEFAULT_IP_3},
+        {DEFAULT_NETMASK_0, DEFAULT_NETMASK_1, DEFAULT_NETMASK_2, DEFAULT_NETMASK_3},
+        {DEFAULT_GATEWAY_0, DEFAULT_GATEWAY_1, DEFAULT_GATEWAY_2, DEFAULT_GATEWAY_3},
+        DEFAULT_PLCA_NODE_ID, DEFAULT_PLCA_MAX_NODES,
+    };
+    n = defaults;
+    return false;
 }
 
 /* --------------------------------------------------------------------------
@@ -43,20 +65,29 @@ static void __not_in_flash_func(t1s_gpio_irq_handler)(uint gpio, uint32_t events
    Initialise the LAN8650 10BASE-T1S PHY and bring up the UDP server.
 
    Network configuration (IP, subnet mask, gateway, PLCA node ID and max
-   nodes) is read from the port FRAM so each board can be configured
-   independently without reflashing.  The MAC address is derived from the
+   nodes) is read from the port EEPROM so each board can be configured
+   independently without reflashing. If that read fails, the defaults in
+   definitions.h are used instead.  The MAC address is derived from the
    RP2350 unique ID so it is globally unique per chip.
 
    The IRQ pin is configured for falling-edge interrupts before calling
    t1s_io.begin() so no interrupt is missed during PHY reset.
    -------------------------------------------------------------------------- */
 void init_LAN_10BASET_1S() {
-    uint8_t const T1S_PLCA_NODE_ID   = fram_memory.readUInt8(FRAM_PLCA_NODE_ID);
-    uint8_t const T1S_PLCA_MAX_NODES = fram_memory.readUInt8(FRAM_PLCA_MAX_NODES);
+    printf("[ INFO  ] 0\n");
+    NetSettings net;
+    bool const from_eeprom = read_net_settings(net);
+    printf("[ INFO  ] 1\n");
+    if (!from_eeprom)
+        printf("[ WARN  ] Port EEPROM read failed (0x%02X on I2C1). Using default network settings\n",
+               I2C_ADDR_FRAM);
 
-    IPAddress const ip_addr      = get_octets_from_FRAM(FRAM_IP_OCTET_0);
-    IPAddress const network_mask = get_octets_from_FRAM(FRAM_SUBNET_MASK_OCTET_0);
-    IPAddress const gateway      = get_octets_from_FRAM(FRAM_GATEWAY_OCTET_0);
+    uint8_t const T1S_PLCA_NODE_ID   = net.plca_node_id;
+    uint8_t const T1S_PLCA_MAX_NODES = net.plca_max_nodes;
+
+    IPAddress const ip_addr     (net.ip[0],   net.ip[1],   net.ip[2],   net.ip[3]);
+    IPAddress const network_mask(net.mask[0], net.mask[1], net.mask[2], net.mask[3]);
+    IPAddress const gateway     (net.gw[0],   net.gw[1],   net.gw[2],   net.gw[3]);
 
     T1SPlcaSettings const t1s_plca_settings{T1S_PLCA_NODE_ID, T1S_PLCA_MAX_NODES, 0, 128};
     T1SMacSettings  const t1s_default_mac_settings;
@@ -84,7 +115,7 @@ void init_LAN_10BASET_1S() {
         printf("[ ERROR ] t1s_phy.begin() failed.\n");
         while (1);
     }
-    printf("[ INFO  ] Getting Network Settings from Port FRAM\n");
+    printf("[ INFO  ] Network settings from %s\n", from_eeprom ? "port EEPROM" : "DEFAULTS");
     printf("[NETWORK] IP : %u.%u.%u.%u\n", ip_addr[0], ip_addr[1], ip_addr[2], ip_addr[3]);
     printf("[NETWORK] NM : %u.%u.%u.%u\n", network_mask[0], network_mask[1], network_mask[2], network_mask[3]);
     printf("[NETWORK] GW : %u.%u.%u.%u\n", gateway[0], gateway[1], gateway[2], gateway[3]);
