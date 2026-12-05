@@ -47,7 +47,7 @@
                 "-f",
                 "target/${command:raspberry-pi-pico.getTarget}.cfg",
                 "-c",
-                "adapter speed 5000; program \"${command:raspberry-pi-pico.launchTargetPath}\" verify reset exit"
+                "adapter speed 500; program \"${command:raspberry-pi-pico.launchTargetPath}\" verify reset exit"
             ],
             "problemMatcher": [],
             "windows": {
@@ -66,7 +66,7 @@
                 "-f",
                 "target/${command:raspberry-pi-pico.getChip}-rescue.cfg",
                 "-c",
-                "adapter speed 5000; reset halt; exit"
+                "adapter speed 500; reset halt; exit"
             ],
             "problemMatcher": [],
             "windows": {
@@ -87,7 +87,7 @@
                 "-f",
                 "target/rp2350.cfg",
                 "-c",
-                "adapter speed 5000; init;",
+                "adapter speed 500; init;",
                 "-c",
                 "write_memory 0x40120158 8 { 0x3 }; echo [format \"Info : ARCHSEL 0x%02x\" [read_memory 0x40120158 8 1]];",
                 "-c",

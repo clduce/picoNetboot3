@@ -1,5 +1,7 @@
 #include "selftest.h"
 #include "definitions.h"
+#include "board.h"
+#include "psram.h"
 #include "hardware/i2c.h"
 #include "hardware/uart.h"
 #include "hardware/gpio.h"
@@ -597,9 +599,101 @@ bool selftest_microsd_detect() {
 }
 
 /* ==========================================================================
+   PCB6049 only — BMP585 pressure sensor on I2C1 (0x46, SDO tied to GND).
+
+   Checks the chip ID (0x51 = BMP585), then takes one forced-mode reading
+   (1x oversampling) and reports temperature and pressure. Uses the timeout
+   I2C calls so a dead bus can't hang the self-test.
+   ========================================================================== */
+#define BMP585_REG_CHIP_ID      0x01
+#define BMP585_REG_TEMP_XLSB    0x1D   /* 0x1D..0x1F temp, 0x20..0x22 press */
+#define BMP585_REG_OSR_CONFIG   0x36
+#define BMP585_REG_ODR_CONFIG   0x37
+#define BMP585_CHIP_ID          0x51
+
+static bool bmp585_read(uint8_t reg, uint8_t *buf, size_t len) {
+    if (i2c_write_timeout_us(i2c1, I2C_ADDR_BMP585, &reg, 1, true, I2C_TIMEOUT_US) != 1)
+        return false;
+    return i2c_read_timeout_us(i2c1, I2C_ADDR_BMP585, buf, len, false, I2C_TIMEOUT_US) == (int)len;
+}
+
+static bool bmp585_write(uint8_t reg, uint8_t val) {
+    uint8_t buf[2] = {reg, val};
+    return i2c_write_timeout_us(i2c1, I2C_ADDR_BMP585, buf, 2, false, I2C_TIMEOUT_US) == 2;
+}
+
+bool selftest_bmp585() {
+    uint8_t id = 0;
+    if (!bmp585_read(BMP585_REG_CHIP_ID, &id, 1)) {
+        selftest_log("[**FAIL**] BMP585 detect (0x%02X on I2C1): not detected\n", I2C_ADDR_BMP585);
+        return false;
+    }
+    if (id != BMP585_CHIP_ID) {
+        selftest_log("[**FAIL**] BMP585 detect (0x%02X on I2C1): chip ID 0x%02X, expected 0x%02X\n",
+                     I2C_ADDR_BMP585, id, BMP585_CHIP_ID);
+        return false;
+    }
+    selftest_log("[  PASS  ] BMP585 detect (0x%02X on I2C1, chip ID 0x%02X)\n", I2C_ADDR_BMP585, id);
+
+    /* Pressure enabled, 1x oversampling for both; then one forced conversion
+       (pwr_mode = 2, deep standby disabled). */
+    uint8_t d[6];
+    bool ok = bmp585_write(BMP585_REG_OSR_CONFIG, 0x40) &&
+              bmp585_write(BMP585_REG_ODR_CONFIG, 0x82);
+    if (ok) {
+        sleep_ms(20);
+        ok = bmp585_read(BMP585_REG_TEMP_XLSB, d, sizeof(d));
+    }
+    if (!ok) {
+        selftest_log("[**FAIL**] BMP585 reading: I2C error\n");
+        return false;
+    }
+
+    /* Temperature: signed 24-bit, 1/65536 degC. Pressure: unsigned 24-bit, 1/64 Pa. */
+    int32_t  t_raw = (int32_t)(((uint32_t)d[2] << 24) | ((uint32_t)d[1] << 16) | ((uint32_t)d[0] << 8)) >> 8;
+    uint32_t p_raw = ((uint32_t)d[5] << 16) | ((uint32_t)d[4] << 8) | d[3];
+    int32_t  t_c100 = (int32_t)(((int64_t)t_raw * 100) / 65536);
+    uint32_t p_pa   = p_raw / 64;
+    uint32_t t_abs  = (uint32_t)(t_c100 < 0 ? -t_c100 : t_c100);
+
+    bool pass = (t_c100 > -4000 && t_c100 < 8500) && (p_pa > 30000 && p_pa < 125000);
+    selftest_log("%s BMP585 reading: T=%s%lu.%02lu C  P=%lu.%02lu hPa\n",
+                 pass ? "[  PASS  ]" : "[**FAIL**]",
+                 t_c100 < 0 ? "-" : "", (unsigned long)(t_abs / 100), (unsigned long)(t_abs % 100),
+                 (unsigned long)(p_pa / 100), (unsigned long)(p_pa % 100));
+    return pass;
+}
+
+/* ==========================================================================
+   PCB6049 only — PSRAM (IS66WVS16M8FBLL) on the QSPI bus, CS = GPIO0.
+   See psram.h. Reports the raw ID bytes and the data-line pattern check.
+   A missing chip is a FAIL.
+   ========================================================================== */
+bool selftest_psram() {
+    psram_probe_t r;
+    bool pass = psram_probe(&r);
+
+    selftest_log("[  INFO  ] PSRAM ID: MF=0x%02X KGD=0x%02X EID=%02X %02X %02X %02X %02X %02X\n",
+                 r.id[0], r.id[1], r.id[2], r.id[3], r.id[4], r.id[5], r.id[6], r.id[7]);
+    if (pass) {
+        selftest_log("[  PASS  ] PSRAM detect (GPIO0 CS1, quad write / read-back OK)\n");
+    } else {
+        selftest_log("[**FAIL**] PSRAM detect (GPIO0 CS1): wrote %02X %02X %02X %02X %02X %02X %02X %02X"
+                     " read %02X %02X %02X %02X %02X %02X %02X %02X\n",
+                     r.wrote[0], r.wrote[1], r.wrote[2], r.wrote[3],
+                     r.wrote[4], r.wrote[5], r.wrote[6], r.wrote[7],
+                     r.read[0], r.read[1], r.read[2], r.read[3],
+                     r.read[4], r.read[5], r.read[6], r.read[7]);
+    }
+    return pass;
+}
+
+/* ==========================================================================
    Run all self-tests.
    ========================================================================== */
 uint8_t selftest_run_all(uint8_t *results) {
+    selftest_log("[  INFO  ] Board: %s, bootloader v%d.%d.%d\n", board_name(),
+                 PICONETBOOT3_MAJOR_VERSION, PICONETBOOT3_MINOR_VERSION, PICONETBOOT3_PATCH_VERSION);
     results[0]  = selftest_camera_detect()    ? 1u : 0u;
     results[1]  = selftest_camera_io()        ? 1u : 0u;
     results[2]  = selftest_camera_data_bus()  ? 1u : 0u;
@@ -612,5 +706,9 @@ uint8_t selftest_run_all(uint8_t *results) {
     results[9]  = selftest_led_flash()        ? 1u : 0u;
     results[10] = selftest_experiment_comms() ? 1u : 0u;
     results[11] = selftest_microsd_detect()   ? 1u : 0u;
+    if (board_rev() != BOARD_PCB6049)
+        return SELFTEST_COUNT_PCB6019;
+    results[12] = selftest_bmp585()           ? 1u : 0u;
+    results[13] = selftest_psram()            ? 1u : 0u;
     return SELFTEST_COUNT;
 }

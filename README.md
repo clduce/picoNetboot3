@@ -105,6 +105,8 @@ Network settings are stored in the onboard FRAM so each board can be configured 
 | 0x10 | PLCA Node ID |
 | 0x11 | PLCA Max Nodes |
 
+If the EEPROM can't be read (no ACK, or the I2C bus times out), the bootloader logs a `[ WARN  ]` line and uses the defaults in `definitions.h`: IP 192.168.0.110, mask 255.255.255.0, gateway 192.168.0.1, PLCA node ID 7, max nodes 8. These defaults are temporary until a collision-free scheme is chosen.
+
 The bootloader UDP server listens on **port 8888**.
 
 ---
@@ -128,7 +130,7 @@ python companionScript/picoNetboot.py -i <IP> [options]
 | `-f / --file` | Path to `.bin` file to program |
 | `-b / --bootloader` | Program `-f` into the bootloader region (requires `--unlockbootloader` first) |
 | `--unlockbootloader` | Unlock bootloader region for programming — must be used alone |
-| `-v / --ver` | Print bootloader version |
+| `-v / --ver` | Print bootloader version and board (PCB6019 / PCB6049) |
 | `--go` | Jump to application code |
 | `--crct` | Query transfer CRC (accumulated during last flash session) |
 | `--crc-application` | Query flash readback CRC for the application region |
@@ -166,15 +168,16 @@ The CP asserts the EP's UF2 boot pin, applies power, and releases reset. The EP 
 
 ## Hardware Self-Test
 
-The self-test suite runs 12 tests covering all major hardware subsystems. Results are returned as formatted text with `[  PASS  ]`, `[**FAIL**]`, and `[  INFO  ]` prefixes.
+The self-test suite runs 12 tests covering all major hardware subsystems, plus 2 more on PCB6049 (BMP585, PSRAM). The log starts with the detected board. Results are returned as formatted text with `[  PASS  ]`, `[**FAIL**]`, and `[  INFO  ]` prefixes.
 
 ```bash
 python companionScript/picoNetboot.py -i 192.168.0.105 --selftest
 ```
 
-Example output:
+Example output (PCB6019):
 
 ```
+[  INFO  ] Board: PCB6019, bootloader v1.3.0
 [  PASS  ] Camera I2C detect (0x3C on I2C1)
 [  PASS  ] Camera IO pin test
 [  PASS  ] Camera data bus
@@ -205,6 +208,8 @@ Example output:
 | LED flash | 5 × 200 ms flashes on camera flash LED (GPIO18) | Visual / always pass |
 | Experiment comms | UART1 500kbaud, UART boot, send 0xA5, expect "pbt3" | Activation response received |
 | MicroSD detect | Bit-bang SPI CMD0 + GPIO pull test on D1/D2 | CMD0 R1=0x01, D1/D2 respond |
+| BMP585 (PCB6049 only) | Chip ID at 0x46 (I2C1), one forced-mode reading | ID = 0x51; -40 to 85 C and 300 to 1250 hPa |
+| PSRAM (PCB6049 only) | QMI direct mode on CS1 (GPIO0): reset, read ID (0x9F), quad write (0x38) of 8 bytes, single read-back (0x03) | Read-back matches; raw ID bytes reported. A missing chip fails |
 
 ### RTC OS Flag Behaviour
 
@@ -261,7 +266,7 @@ All communication uses UDP. The host must first send `ACTIVATE_COMMAND (0xA5)` a
 | Command | Code | Payload (host → device) | Response |
 |---|---|---|---|
 | `READY_BUSY_COMMAND` | `0x01` | — | `0x01` (ready) or `0x00` (busy) |
-| `VERSION_COMMAND` | `0x02` | — | 3 bytes: major, minor, patch |
+| `VERSION_COMMAND` | `0x02` | — | 5 bytes: major, minor, patch, PCB number (2LE: 6019 or 6049). Before v1.3.0: 3 bytes |
 | `READ_COMMAND` | `0x10` | `[addr:4LE] [len:2LE]` | `len` bytes from flash |
 | `PROGRAM_COMMAND` | `0x20` | `[addr:4LE] [len:2LE] [data:256]` | empty ack (success) or `0x01` (BL region rejected) |
 | `ERASE_COMMAND` | `0x30` | `[sector:2LE]` | empty ack |
@@ -299,8 +304,10 @@ picoNetboot3-Arduino-vscode/
 │   ├── lan.cpp                LAN8650 10BASE-T1S PHY and UDP server init
 │   ├── fram_i2c.h/.cpp        I2C FRAM driver (MB85RC)
 │   ├── picoNetboot3.cpp       UDP command handler, flash write/erase engine
+│   ├── board.h/.cpp           Board revision detection (GPIO7: PCB6019 / PCB6049)
+│   ├── psram.h/.cpp           PSRAM probe for PCB6049 (QMI direct mode, runs from RAM)
 │   ├── selftest.h             Self-test interface and SELFTEST_COUNT
-│   └── selftest.cpp           12-test hardware self-test suite
+│   └── selftest.cpp           Hardware self-test suite (12 tests, 14 on PCB6049)
 ├── boards/
 │   └── microlab_rp2350b.h    Custom RP2350B board definition (PICO_RP2350B=1)
 ├── Arduino_10BASE_T1S/        Microchip TC6 / 10BASE-T1S Arduino library (ported)
@@ -317,7 +324,8 @@ picoNetboot3-Arduino-vscode/
 
 | Version | Notes |
 |---|---|
-| 1.2.0 | Current. Two-step bootloader self-update, expanded CRC commands, RTC/ADC test improvements |
+| 1.3.0 | Current. Supports PCB6019 and PCB6049 (board detected from GPIO7, debug UART TX on GPIO0 or GPIO44); board in `-v` reply and self-test log; PCB6049 self-tests for BMP585 and PSRAM; EEPROM reads time out and fall back to a default network (192.168.0.110) |
+| 1.2.0 | Two-step bootloader self-update, expanded CRC commands, RTC/ADC test improvements |
 | 1.1.0 | Self-test suite (12 tests), initial bootloader self-update, RP2350B board fix |
 | 1.0.x | Initial release — application flash, CRC verification, EP UF2 boot |
 

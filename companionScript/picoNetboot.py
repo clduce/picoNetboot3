@@ -67,6 +67,8 @@ SELFTEST_NAMES = [
     "led_flash",
     "experiment_comms",
     "microsd_detect",
+    "bmp585",          # PCB6049 only
+    "psram",           # PCB6049 only
 ]
 
 
@@ -83,7 +85,9 @@ def calculate_crc32(data):
 # ==================================================================================
 def query_version(sock, ip, port):
     """
-    Send VERSION_COMMAND and return the bootloader version as 'major.minor.patch'.
+    Send VERSION_COMMAND and return the bootloader version as 'major.minor.patch',
+    followed by the board (e.g. ' (board PCB6049)') when the bootloader reports it
+    (v1.3.0 and later append the PCB number as a little-endian uint16).
     Returns None if the response is absent or malformed.
     """
     packet = struct.pack("<B", VERSION_COMMAND)
@@ -93,7 +97,10 @@ def query_version(sock, ip, port):
         if len(data) < 3:
             print(f"[-] Version response too short: got {len(data)} byte(s), expected 3.")
             return None
-        return f"{data[0]}.{data[1]}.{data[2]}"
+        version = f"{data[0]}.{data[1]}.{data[2]}"
+        if len(data) >= 5:
+            version += f" (board PCB{data[3] | (data[4] << 8)})"
+        return version
     except socket.timeout:
         print("[-] Timeout waiting for version response.")
         return None
