@@ -59,6 +59,8 @@ add_executable(${CMAKE_PROJECT_NAME}
     src/selftest.cpp
     src/board.cpp
     src/psram.cpp
+    src/netcfg.cpp
+    src/heartbeat.cpp
     ${TC6_LIB_SOURCES}
 )
 

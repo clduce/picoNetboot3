@@ -105,19 +105,21 @@ int Arduino_10BASE_T1S_UDP::endPacket()
 
   /* Copy data from transmit buffer over. */
   err_t err = pbuf_take(p, _tx_data.data(), _tx_data.size());
-  if (err != ERR_OK)
+  if (err != ERR_OK) {
+    pbuf_free(p);   /* don't leak the pbuf on failure */
     return -1;
+  }
 
   /* Empty our transmit buffer. */
   _tx_data.clear();
 
   /* Send UDP packet. */
   err = udp_sendto(_udp_pcb, p, &ipaddr, _send_to_port);
+
+  /* Free pbuf (udp_sendto does not take ownership, success or not) */
+  pbuf_free(p);
   if (err != ERR_OK)
     return -1;
-
-  /* Free pbuf */
-  pbuf_free(p);
 
   return 1;
 }

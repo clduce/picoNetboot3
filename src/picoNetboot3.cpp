@@ -1,5 +1,7 @@
 #include "definitions.h"
 #include "board.h"
+#include "netcfg.h"
+#include "heartbeat.h"
 #include "selftest.h"
 #include "Arduino_10BASE_T1S_UDP.h"
 #include "microchip/TC6_Arduino_10BASE_T1S.h"
@@ -45,6 +47,12 @@ static uint32_t s_app_bytes_written = 0;
    part of the bootloader programming sequence (see handler below).
    No timeout — the flag persists until explicitly cleared. */
 static bool s_bootloader_unlocked = false;
+
+/* SET_NETWORK: settings accepted in the handler, applied after the reply has
+   been sent so the host gets its answer from the old address. */
+static bool        s_net_pending = false;
+static NetSettings s_net_new;
+bool lan_apply_network(const NetSettings &n);   /* lan.cpp */
 
 /* --------------------------------------------------------------------------
    Little-endian extraction helpers for the UDP packet buffer.
@@ -215,7 +223,11 @@ static void picoNetboot3_t1s_udp_handler(int packetSize) {
             if (packetSize < 7) break;
             uint32_t flash_address = read_le32(udp_buffer + 1);
             uint16_t num_of_bytes  = read_le16(udp_buffer + 5);
-            if (num_of_bytes >= 1 && num_of_bytes <= MAX_READ_BYTES)
+            /* Only inside the flash: above PICO_FLASH_SIZE_BYTES the XIP window
+               aliases or maps other memory. (Written to avoid uint32 overflow.) */
+            if (num_of_bytes >= 1 && num_of_bytes <= MAX_READ_BYTES &&
+                flash_address < (uint32_t)PICO_FLASH_SIZE_BYTES &&
+                num_of_bytes <= (uint32_t)PICO_FLASH_SIZE_BYTES - flash_address)
                 udp_server.write((uint8_t *)(XIP_BASE + flash_address), num_of_bytes);
             break;
         }
@@ -370,6 +382,32 @@ static void picoNetboot3_t1s_udp_handler(int packetSize) {
             break;
         }
 
+        /* Set temporary network settings (RAM only). Validated here, stored in
+           the watchdog-scratch hand-off block, applied after the reply. */
+        case SET_NETWORK_COMMAND: {
+            printf("[RECEIVED] SET_NETWORK_COMMAND\n");
+            uint8_t response = 0x00;
+            if (packetSize >= 15) {
+                NetSettings n;
+                memcpy(n.ip,   udp_buffer + 1, 4);
+                memcpy(n.mask, udp_buffer + 5, 4);
+                memcpy(n.gw,   udp_buffer + 9, 4);
+                n.plca_node_id   = udp_buffer[13];
+                n.plca_max_nodes = udp_buffer[14];
+                if (netcfg_valid(n)) {
+                    s_net_new     = n;
+                    s_net_pending = true;
+                    response      = 0x01;
+                } else {
+                    printf("[ ERROR ] SET_NETWORK rejected: invalid settings\n");
+                }
+            } else {
+                printf("[ ERROR ] SET_NETWORK packet too short\n");
+            }
+            udp_server.write(&response, 1);
+            break;
+        }
+
         /* Unlock the bootloader flash region for 60 seconds.
            Packet format: [CMD(1)] [magic(4 LE)] where magic == BOOTLOADER_UNLOCK_MAGIC.
            Returns 0x01 on success, 0x00 on magic mismatch.
@@ -395,7 +433,9 @@ static void picoNetboot3_t1s_udp_handler(int packetSize) {
             printf("[RECEIVED] SELFTEST_COMMAND\n");
             uint8_t results[SELFTEST_COUNT];
             selftest_log_reset();
+            heartbeat_busy(60000);          /* cleared to the 2 s hold below */
             selftest_run_all(results);
+            heartbeat_busy();
             int log_len = 0;
             const char *log = selftest_get_log(&log_len);
             udp_server.write((const uint8_t *)log, (size_t)log_len);
@@ -407,6 +447,12 @@ static void picoNetboot3_t1s_udp_handler(int packetSize) {
     }
 
     udp_server.endPacket();
+
+    if (s_net_pending) {
+        s_net_pending = false;
+        netcfg_store(s_net_new);
+        lan_apply_network(s_net_new);
+    }
 }
 
 /* --------------------------------------------------------------------------
@@ -442,7 +488,8 @@ void picoNetboot3_reserved_command_handler() {
 
             /* Reject writes outside flash, misaligned writes, and bootloader-region
                writes that somehow arrived without the unlock flag set. */
-            if ((uint32_t)PICO_FLASH_SIZE_BYTES < flash_address + num_of_bytes ||
+            if (flash_address >= (uint32_t)PICO_FLASH_SIZE_BYTES ||
+                num_of_bytes > (uint32_t)PICO_FLASH_SIZE_BYTES - flash_address ||
                 flash_address % FLASH_PAGE_SIZE != 0 ||
                 (flash_address < PICONETBOOT3_APPCODE_OFFSET && !s_bootloader_unlocked)) {
                 printf("[ ERROR ] Out-of-bounds, misaligned, or unlocked bootloader write\n");
@@ -457,6 +504,7 @@ void picoNetboot3_reserved_command_handler() {
                 break;
             }
 
+            heartbeat_busy();
             uint32_t irq = save_and_disable_interrupts();
             /* Auto-erase the sector when writing to the first page of a sector.
                Both app and bootloader regions use this same mechanism — the
@@ -491,6 +539,7 @@ void picoNetboot3_reserved_command_handler() {
                 ready = 1;
                 break;
             }
+            heartbeat_busy();
             uint32_t irq = save_and_disable_interrupts();
             flash_range_erase((uint32_t)FLASH_SECTOR_SIZE * sector, FLASH_SECTOR_SIZE);
             restore_interrupts(irq);
