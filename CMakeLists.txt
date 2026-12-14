@@ -61,6 +61,7 @@ add_executable(${CMAKE_PROJECT_NAME}
     src/psram.cpp
     src/netcfg.cpp
     src/heartbeat.cpp
+    src/unit_id.cpp
     ${TC6_LIB_SOURCES}
 )
 

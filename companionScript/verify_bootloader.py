@@ -53,6 +53,7 @@ UNLOCK_MAGIC = 0xB00710AD
 READY, VERSION, READ, PROGRAM, ERASE, GO = 0x01, 0x02, 0x10, 0x20, 0x30, 0x40
 FLASH_SIZE, CRC_T, CRC_APP, CRC_BL, SELFTEST, ACTIVATE, UNLOCK = 0x50, 0x60, 0x70, 0x71, 0x80, 0xA5, 0xB0
 SET_NETWORK = 0x90
+ID = 0x91                                      # unit identity text (v1.3.1+)
 SPARE_IP, SPARE_NODE = "192.168.0.123", 23     # unused in the network plan (.101-.122, fallback .124)
 
 # Scratch sector for program/erase tests: 1 MB into flash, inside both 2 MB and 4 MB parts,
@@ -254,6 +255,21 @@ class Board:
             return {"error": str(e)}
 
 
+def mac_from_uid(uid_hex):
+    """The app's (and from v1.3.1 the bootloader's) MAC: chip ID bytes 2..7,
+    unicast, locally administered, last bit flipped."""
+    b = bytes.fromhex(uid_hex)
+    m = bytearray(b[2:8])
+    m[0] = (m[0] & ~0x01 & 0xFF) | 0x02
+    m[5] ^= 0x01
+    return ":".join(f"{x:02X}" for x in m)
+
+
+def parse_id(text):
+    """'id=847954 uid=... board=PCB6019 ...' -> dict"""
+    return dict(kv.split("=", 1) for kv in text.split() if "=" in kv)
+
+
 def parse_hex(label, text):
     m = re.search(label + r"\s*0x([0-9A-Fa-f]{8})", text)
     return int(m.group(1), 16) if m else None
@@ -293,6 +309,25 @@ def phase_session(b, R, exp_ver, pcb):
     rc, out, _ = b.companion("-v")
     R.check(P, "picoNetboot.py -v", rc == 0 and f"PCB{pcb}" in out and ".".join(map(str, exp_ver)) in out,
             " / ".join(l for l in out.splitlines() if "version" in l.lower()) or out.strip()[-120:])
+    # Unit identity (ID_COMMAND 0x91, v1.3.1+)
+    raw = b.xfer(bytes([ID]))
+    text = raw.decode(errors="replace") if raw else ""
+    f = parse_id(text)
+    R.add(P, "ID reply", "INFO", text or repr(raw))
+    uid = f.get("uid", "")
+    R.check(P, "ID: uid is 16 hex digits", re.fullmatch(r"[0-9A-F]{16}", uid) is not None, uid)
+    R.check(P, "ID: id == last 6 hex digits of the chip ID (simulator microlabId)",
+            len(uid) == 16 and f.get("id") == uid[-6:], f"{f.get('id')} vs {uid[-6:]}")
+    R.check(P, f"ID: board == PCB{pcb}", f.get("board") == f"PCB{pcb}", f.get("board"))
+    R.check(P, "ID: bl == release version", f.get("bl") == ".".join(map(str, exp_ver)), f.get("bl"))
+    R.check(P, "ID: mac == app formula from the chip ID",
+            len(uid) == 16 and f.get("mac") == mac_from_uid(uid),
+            f"{f.get('mac')} vs {mac_from_uid(uid) if len(uid) == 16 else '?'}")
+    R.check(P, "ID: jedec == EF4015 (2 MB)", f.get("jedec") == "EF4015", f.get("jedec"))
+    b.uid = uid if len(uid) == 16 else None
+    rc, out, _ = b.companion("--id")
+    R.check(P, "picoNetboot.py --id", rc == 0 and text != "" and text in out,
+            next((l for l in out.splitlines() if "Unit:" in l), out.strip()[-120:]))
     return True
 
 
@@ -328,10 +363,11 @@ def phase_read(b, R, bl_release):
         chunks = b.read_range(APP_OFFSET - 128, 128) + b.read_range(APP_OFFSET, 128)
         R.check(P, "READ across 0x20000 boundary consistent", across == chunks)
         s31 = b.read_range(0x1F000, SECTOR)
-        R.add(P, "bootloader sector 31 (0x1F000) blank", "INFO" if s31 == b"\xFF" * SECTOR else "FAIL",
-              "all 0xFF (safe target for the erase-protection test)" if s31 == b"\xFF" * SECTOR
-              else "NOT blank: erase-protection test will be skipped")
-        return same, s31 == b"\xFF" * SECTOR
+        R.add(P, "bootloader sector 31 (0x1F000)", "INFO",
+              "blank" if s31 == b"\xFF" * SECTOR else
+              "holds bootloader code (the image reaches past 0x1F000); the erase-protection test "
+              "restores it if an erase gets through")
+        return same, True
     except IOError as e:
         R.add(P, "bulk READ", "FAIL", e)
         return False, False
@@ -368,10 +404,14 @@ def phase_protect(b, R, bl_release, s31_blank):
     ack = b.program_page(0x100, page1)
     R.check(P, "PROGRAM in bootloader region without unlock -> 0x01", ack == b"\x01",
             ack.hex() if ack else ack)
-    if s31_blank:
-        b.erase_sector(31)
-        b.wait_ready()
-        R.add(P, "ERASE bootloader sector without unlock (sent)", "INFO", "see UART check below")
+    # ERASE a bootloader sector without the unlock. Sector 31 is the last one; from v1.3.1
+    # it holds bootloader code. The bootloader runs from RAM, so even if the erase got
+    # through it keeps running, and the sector is rewritten below.
+    s31_expected = (pad(bl_release) + b"\xFF" * SECTOR)[0x1F000:0x20000] if len(bl_release) > 0x1F000 \
+        else b"\xFF" * SECTOR
+    b.erase_sector(31)
+    b.wait_ready()
+    R.add(P, "ERASE bootloader sector 31 without unlock (sent)", "INFO", "see UART check below")
     R.check(P, "UNLOCK wrong magic -> 0x00", b.unlock(magic=0x12345678) == 0)
     R.check(P, "UNLOCK short packet -> 0x00", b.unlock(raw=bytes([UNLOCK, 0xAD])) == 0)
     R.check(P, "UNLOCK correct magic -> 0x01", b.unlock() == 1)
@@ -407,8 +447,18 @@ def phase_protect(b, R, bl_release, s31_blank):
     log = Board.uart_log(uart)
     R.check(P, "UART: PROGRAM rejections logged", log.count("Bootloader write rejected") >= 2,
             f"{log.count('Bootloader write rejected')} x 'Bootloader write rejected'")
-    if s31_blank:
-        R.check(P, "UART: bootloader ERASE rejected", "Bootloader sector erase rejected" in log)
+    R.check(P, "UART: bootloader ERASE rejected", "Bootloader sector erase rejected" in log)
+    s31_now = b.read_range(0x1F000, SECTOR)
+    if R.check(P, "bootloader sector 31 unchanged after the unprotected ERASE", s31_now == s31_expected):
+        pass
+    else:
+        # Protection failed: put the sector back while the bootloader still runs from RAM.
+        ok = b.unlock() == 1
+        for off in range(0, SECTOR, PAGE):
+            ok = ok and b.program_page(0x1F000 + off, s31_expected[off:off + PAGE]) == b"\x01" \
+                and b.wait_ready()
+        R.add(P, "sector 31 restored after failed protection", "INFO" if ok else "FAIL",
+              "restored from the release image" if ok else "RESTORE FAILED: reflash over SWD")
     R.check(P, "UART: out-of-bounds/misaligned PROGRAM rejected",
             log.count("Out-of-bounds, misaligned") >= 2, f"{log.count('Out-of-bounds, misaligned')} x")
     R.check(P, "UART: ERASE out of range rejected", "Sector out of range" in log)
@@ -455,6 +505,14 @@ def go_and_check_app(b, R, P, expect_ver):
     info = b.app_info() if pinged else {}
     ver = info.get("version")
     R.check(P, f"app /api/getInfo.json version == {expect_ver}", ver == expect_ver, json.dumps(info)[:160])
+    if pinged and getattr(b, "uid", None):
+        try:
+            with urllib.request.urlopen(f"http://{b.ip}/api/getBoardID.json", timeout=5) as resp:
+                app_uid = "".join(f"{x:02X}" for x in json.loads(resp.read().decode()))
+        except Exception as e:
+            app_uid = f"error: {e}"
+        R.check(P, "app chip ID == bootloader chip ID (same MicroLab ID and MAC)",
+                app_uid == b.uid, f"app {app_uid} / bootloader {b.uid}")
     log = Board.uart_log(uart)
     if b.t["pcb"] == 6019:
         R.check(P, f"UART shows app version {expect_ver}", expect_ver in log,
@@ -494,9 +552,9 @@ def phase_erase(b, R):
     R.check(P, "ERASE sector -> all 0xFF", d == b"\xFF" * SECTOR)
 
 
-def phase_bootloader(b, R, bl_release, bl_test, pcb):
+def phase_bootloader(b, R, bl_release, bl_test, pcb, rel_ver, test_ver):
     P = "bl-update"
-    for name, img, ver in (("bl-test", bl_test, (1, 3, 1)), ("bl-release", bl_release, (1, 3, 0))):
+    for name, img, ver in (("bl-test", bl_test, test_ver), ("bl-release", bl_release, rel_ver)):
         ok, why = b.to_bootloader()
         if not R.check(P, f"bootloader mode before {name}", ok, why):
             return False
@@ -640,6 +698,9 @@ def phase_selftest(b, R, pcb):
     fails = [l.strip() for l in out.splitlines() if "[**FAIL**]" in l]
     R.check(P, "picoNetboot.py --selftest returned the log", rc == 0 and f"Board: PCB{pcb}" in out,
             f"{secs:.1f} s, {passes} PASS, {len(fails)} FAIL")
+    uid = getattr(b, "uid", None)
+    if uid:
+        R.check(P, "self-test header shows the MicroLab ID", f"MicroLab ID {uid[-6:]}" in out, uid[-6:])
     has_new = "BMP585" in out or "PSRAM" in out
     if pcb == 6049:
         R.check(P, "PCB6049: BMP585 and PSRAM reported", "BMP585 reading" in out and "PSRAM detect" in out)
@@ -656,7 +717,9 @@ def main():
     ap.add_argument("--target", choices=TARGETS, required=True)
     ap.add_argument("--bl-release", required=True, help="bootloader image the board should run at the end")
     ap.add_argument("--bl-test", required=True, help="temporary bootloader image for the self-update test")
-    ap.add_argument("--release-version", default="1.3.0")
+    ap.add_argument("--release-version", default="1.3.1")
+    ap.add_argument("--test-version", default=None,
+                    help="version of the --bl-test image (default: release patch + 1)")
     ap.add_argument("--app-a", required=True, help="app image v2.3.0")
     ap.add_argument("--app-b", required=True, help="app image v2.3.1")
     ap.add_argument("--other-ip", default=None, help="second board for the alternating-traffic test")
@@ -673,6 +736,8 @@ def main():
     IMG_PATHS.update({"bl-release": args.bl_release, "bl-test": args.bl_test,
                       "2.3.0": args.app_a, "2.3.1": args.app_b})
     exp_ver = tuple(int(x) for x in args.release_version.split("."))
+    test_ver = (tuple(int(x) for x in args.test_version.split(".")) if args.test_version
+                else (exp_ver[0], exp_ver[1], exp_ver[2] + 1))
 
     try:
         if phase_session(b, R, exp_ver, t["pcb"]):
@@ -690,7 +755,7 @@ def main():
                 if "erase" not in args.skip:
                     phase_erase(b, R)
                 if "bootloader" not in args.skip:
-                    phase_bootloader(b, R, bl_release, bl_test, t["pcb"])
+                    phase_bootloader(b, R, bl_release, bl_test, t["pcb"], exp_ver, test_ver)
                 if "setnet" not in args.skip:
                     phase_setnet(b, R)
                 if "robust" not in args.skip:

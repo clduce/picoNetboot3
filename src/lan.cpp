@@ -2,6 +2,7 @@
 #include "fram_i2c.h"
 #include "netcfg.h"
 #include "heartbeat.h"
+#include "unit_id.h"
 #include "Arduino_10BASE_T1S_UDP.h"
 #include "microchip/TC6_Arduino_10BASE_T1S.h"
 #include "MacAddress.h"
@@ -113,7 +114,10 @@ void init_LAN_10BASET_1S() {
         while (1);
     }
 
-    MacAddress const mac_addr = MacAddress::create_from_uid();
+    /* Same MAC as the app (see unit_id.h), not the library's create_from_uid() */
+    uint8_t mac_bytes[6];
+    unit_id_mac(mac_bytes);
+    MacAddress const mac_addr(mac_bytes);
 
     /* Bring up the 10BASE-T1S PHY with LWIP */
     if (!t1s_phy.begin(ip_addr, network_mask, gateway,
@@ -124,6 +128,8 @@ void init_LAN_10BASET_1S() {
     }
     printf("[ INFO  ] Network settings from %s\n", source);
     heartbeat_set_idle(from_eeprom ? HEARTBEAT_IDLE_MS : HEARTBEAT_ALT_ADDR_MS);
+    printf("[NETWORK] MAC: %02X:%02X:%02X:%02X:%02X:%02X\n", mac_bytes[0], mac_bytes[1],
+           mac_bytes[2], mac_bytes[3], mac_bytes[4], mac_bytes[5]);
     printf("[NETWORK] IP : %u.%u.%u.%u\n", ip_addr[0], ip_addr[1], ip_addr[2], ip_addr[3]);
     printf("[NETWORK] NM : %u.%u.%u.%u\n", network_mask[0], network_mask[1], network_mask[2], network_mask[3]);
     printf("[NETWORK] GW : %u.%u.%u.%u\n", gateway[0], gateway[1], gateway[2], gateway[3]);

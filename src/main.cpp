@@ -45,6 +45,7 @@ void picoNetboot3_go_to_appcode();
 void picoNetboot3_t1s_service();
 void picoNetboot3_reserved_command_handler();
 #include "heartbeat.h"
+#include "unit_id.h"
 
 /* --------------------------------------------------------------------------
    Entry point.
@@ -64,6 +65,12 @@ int main() {
     printf("[ INFO  ] Board: %s (GPIO%d %s), debug UART TX on GPIO%u\n",
            board_name(), PIN_BOARD_ID, board_rev() == BOARD_PCB6049 ? "low" : "high",
            board_uart0_tx_pin());
+    {
+        char id[UNIT_ID_LEN + 1], uid[UNIT_UID_LEN + 1];
+        unit_id_microlab(id);
+        unit_id_chip_hex(uid);
+        printf("[ INFO  ] MicroLab ID: %s (chip ID %s)\n", id, uid);
+    }
     print_flash_info();
 
     gpio_init(PIN_NETBOOT_HEARTBEAT);

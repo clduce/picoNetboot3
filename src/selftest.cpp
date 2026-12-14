@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+#include "unit_id.h"
 
 /* ==========================================================================
    Log buffer — output goes to both the debug UART and a UDP-returnable buffer.
@@ -692,8 +693,10 @@ bool selftest_psram() {
    Run all self-tests.
    ========================================================================== */
 uint8_t selftest_run_all(uint8_t *results) {
-    selftest_log("[  INFO  ] Board: %s, bootloader v%d.%d.%d\n", board_name(),
-                 PICONETBOOT3_MAJOR_VERSION, PICONETBOOT3_MINOR_VERSION, PICONETBOOT3_PATCH_VERSION);
+    char unit[UNIT_ID_LEN + 1];
+    unit_id_microlab(unit);
+    selftest_log("[  INFO  ] Board: %s, bootloader v%d.%d.%d, MicroLab ID %s\n", board_name(),
+                 PICONETBOOT3_MAJOR_VERSION, PICONETBOOT3_MINOR_VERSION, PICONETBOOT3_PATCH_VERSION, unit);
     results[0]  = selftest_camera_detect()    ? 1u : 0u;
     results[1]  = selftest_camera_io()        ? 1u : 0u;
     results[2]  = selftest_camera_data_bus()  ? 1u : 0u;
