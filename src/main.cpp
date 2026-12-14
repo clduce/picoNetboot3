@@ -1,5 +1,6 @@
 #include "definitions.h"
 #include "fram_i2c.h"
+#include "board.h"
 #include "SPI.h"
 #include "Arduino_10BASE_T1S_UDP.h"
 #include "microchip/TC6_Arduino_10BASE_T1S.h"
@@ -52,9 +53,15 @@ void picoNetboot3_reserved_command_handler();
    offset PICONETBOOT3_APPCODE_OFFSET (128 KB into flash).
    -------------------------------------------------------------------------- */
 int main() {
+    /* Board detection must come first: the debug UART TX pin depends on it,
+       and on PCB6049 GPIO0 is the PSRAM chip select. */
+    board_detect();
     init_debug_uart();
     printf("\nMicroLab picoNetboot3   ");
     printf("v%d.%d.%d\n", PICONETBOOT3_MAJOR_VERSION,PICONETBOOT3_MINOR_VERSION,PICONETBOOT3_PATCH_VERSION);
+    printf("[ INFO  ] Board: %s (GPIO%d %s), debug UART TX on GPIO%u\n",
+           board_name(), PIN_BOARD_ID, board_rev() == BOARD_PCB6049 ? "low" : "high",
+           board_uart0_tx_pin());
 
     gpio_init(PIN_NETBOOT_HEARTBEAT);
     gpio_set_dir(PIN_NETBOOT_HEARTBEAT, GPIO_IN);

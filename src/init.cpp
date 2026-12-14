@@ -1,4 +1,5 @@
 #include "definitions.h"
+#include "board.h"
 #include "SPI.h"
 #include "hardware/i2c.h"
 #include "hardware/spi.h"
@@ -19,10 +20,12 @@ void init_LAN_10BASET_1S();
 
 /* --------------------------------------------------------------------------
    Initialize UART0 as the debug serial port (routed to the picoprobe).
-   Called before any other Init() step so printf is available immediately.
+   Called right after board_detect() so printf is available immediately.
+   The TX pin depends on the board revision (GPIO0 on PCB6019, GPIO44 on
+   PCB6049).
    -------------------------------------------------------------------------- */
 void init_debug_uart() {
-    stdio_uart_init_full(uart0, 115200, PIN_UART0_TX, PIN_UART0_RX);
+    stdio_uart_init_full(uart0, 115200, (int)board_uart0_tx_pin(), PIN_UART0_RX);
     sleep_ms(1);
 }
 
@@ -74,9 +77,17 @@ void init_pins_to_experiment() {
    -------------------------------------------------------------------------- */
 void Init() {
     sleep_ms(100);
+    printf("[ INFO  ] delay\n");
+
     init_wire1();
+    printf("[ INFO  ] I2C\n");
+
     init_LAN_SPI();
+    printf("[ INFO  ] SPI\n");
+
     init_LAN_10BASET_1S();
+    printf("[ INFO  ] LAN8650, 10BASET-1S\n");
+
     init_pins_to_experiment();
     printf("[ INFO  ] Init Done (I2C, SPI, LAN8650, 10BASET-1S, EXP IO)\n");
 }
@@ -103,7 +114,7 @@ void Deinit() {
     uart_deinit(uart0);
 
     /* 3. Return all peripheral pins to floating inputs */
-    gpio_init(PIN_UART0_TX);
+    gpio_init(board_uart0_tx_pin());   /* never GPIO0 on PCB6049 (PSRAM CS) */
     gpio_init(PIN_UART0_RX);
     gpio_init(PIN_I2C1_SDA);
     gpio_init(PIN_I2C1_SCL);

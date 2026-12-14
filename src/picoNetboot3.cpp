@@ -1,4 +1,5 @@
 #include "definitions.h"
+#include "board.h"
 #include "selftest.h"
 #include "Arduino_10BASE_T1S_UDP.h"
 #include "microchip/TC6_Arduino_10BASE_T1S.h"
@@ -193,10 +194,15 @@ static void picoNetboot3_t1s_udp_handler(int packetSize) {
         /* Return the 3-byte firmware version (major, minor, patch). */
         case VERSION_COMMAND: {
             printf("[RECEIVED] VERSION_COMMAND\n");
-            static const uint8_t version[] = {
+            /* [major][minor][patch][PCB number (uint16 LE), from v1.3.0].
+               Older hosts read only the first 3 bytes. */
+            uint16_t const pcb = board_pcb_number();
+            uint8_t const version[] = {
                 PICONETBOOT3_MAJOR_VERSION,
                 PICONETBOOT3_MINOR_VERSION,
-                PICONETBOOT3_PATCH_VERSION
+                PICONETBOOT3_PATCH_VERSION,
+                (uint8_t)(pcb & 0xFF),
+                (uint8_t)(pcb >> 8)
             };
             udp_server.write(version, sizeof(version));
             break;

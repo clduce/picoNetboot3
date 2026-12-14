@@ -1,10 +1,19 @@
 
 // IO pin definitions
 
+//Board revision ID (see board.h)
+//PCB6019: unconnected (reads high with pull-up). PCB6049: tied to GND.
+#define PIN_BOARD_ID        7
+
 //UART0 Debug serial
-//Connects to the debug probe uart for debugging
-#define PIN_UART0_TX        0
+//Connects to the debug probe uart for debugging.
+//TX pin depends on the board revision: use board_uart0_tx_pin().
+#define PIN_UART0_TX_PCB6019 0
+#define PIN_UART0_TX_PCB6049 44
 #define PIN_UART0_RX        1
+
+//PCB6049 only: IS66WVS16M8FBLL 16 MB PSRAM on the QSPI bus, CS = GPIO0 (XIP_CS1)
+#define PIN_PSRAM_CS        0
 
 //UART1 Coprocessor <--> Experiment Processor
 #define PIN_UART1_TX        4
@@ -33,6 +42,27 @@
 #define I2C_ADDR_CAM     0x3C
 #define I2C_ADDR_RTC     0x51
 #define I2C_ADDR_ADS1015 0x48
+#define I2C_ADDR_BMP585  0x46   // PCB6049 only, SDO tied to GND
+
+// I2C transaction timeout (per transaction) for the timeout-safe calls
+#define I2C_TIMEOUT_US   10000
+
+// Default network settings, used when the port EEPROM can't be read.
+// TODO: pick a default that fits within max_nodes and can't collide.
+#define DEFAULT_IP_0            192
+#define DEFAULT_IP_1            168
+#define DEFAULT_IP_2            0
+#define DEFAULT_IP_3            110
+#define DEFAULT_NETMASK_0       255
+#define DEFAULT_NETMASK_1       255
+#define DEFAULT_NETMASK_2       255
+#define DEFAULT_NETMASK_3       0
+#define DEFAULT_GATEWAY_0       192
+#define DEFAULT_GATEWAY_1       168
+#define DEFAULT_GATEWAY_2       0
+#define DEFAULT_GATEWAY_3       1
+#define DEFAULT_PLCA_NODE_ID    7
+#define DEFAULT_PLCA_MAX_NODES  8
 
 // ADS1015 alert/ready output — active low, open-drain
 #define PIN_ADC_ALERT    6
@@ -102,7 +132,7 @@
 
 // A version code to inform the host of the bootloader capability
 #define PICONETBOOT3_MAJOR_VERSION 1
-#define PICONETBOOT3_MINOR_VERSION 2
+#define PICONETBOOT3_MINOR_VERSION 3
 #define PICONETBOOT3_PATCH_VERSION 0
 
 // Offset of the application code

@@ -3,6 +3,7 @@
 #include "hardware/i2c.h"
 #include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
 
 /* --------------------------------------------------------------------------
    Minimal I2C driver for the Fujitsu MB85RC series FRAM (Ferroelectric RAM).
@@ -20,7 +21,12 @@ public:
     /* Construct with the I2C peripheral and the 7-bit base I2C address. */
     FRAM_I2C(i2c_inst_t *i2c, uint8_t baseAddr);
 
-    /* Read/write a single byte at the given FRAM address. */
+    /* Read len bytes starting at address. Returns false on NACK or timeout,
+       so callers can fall back to defaults instead of using garbage. */
+    bool     readBytes(uint8_t address, uint8_t *buf, size_t len, bool page = false);
+
+    /* Read/write a single byte at the given FRAM address.
+       The readUInt* calls return 0 if the read fails. */
     uint8_t  readUInt8 (uint8_t address, bool page = false);
     bool     writeUInt8(uint8_t address, uint8_t  value, bool page = false);
 
