@@ -38,10 +38,15 @@ void init_debug_uart() {
    size in bytes (0x15 = 2 MB). Safe here because the bootloader runs from RAM
    (flash_do_cmd briefly suspends XIP).
    -------------------------------------------------------------------------- */
+uint8_t g_flash_jedec[3];   /* kept for the ID command (unit_id.cpp) */
+
 void print_flash_info() {
     uint8_t tx[4] = {0x9F, 0, 0, 0};
     uint8_t rx[4] = {0};
     flash_do_cmd(tx, rx, sizeof(tx));
+    g_flash_jedec[0] = rx[1];
+    g_flash_jedec[1] = rx[2];
+    g_flash_jedec[2] = rx[3];
 
     uint8_t const cap = rx[3];
     uint32_t const limit = (uint32_t)PICO_FLASH_SIZE_BYTES;

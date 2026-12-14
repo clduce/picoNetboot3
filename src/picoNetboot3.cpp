@@ -2,6 +2,7 @@
 #include "board.h"
 #include "netcfg.h"
 #include "heartbeat.h"
+#include "unit_id.h"
 #include "selftest.h"
 #include "Arduino_10BASE_T1S_UDP.h"
 #include "microchip/TC6_Arduino_10BASE_T1S.h"
@@ -213,6 +214,15 @@ static void picoNetboot3_t1s_udp_handler(int packetSize) {
                 (uint8_t)(pcb >> 8)
             };
             udp_server.write(version, sizeof(version));
+            break;
+        }
+
+        /* Unit identity as one line of text (see unit_id.h). */
+        case ID_COMMAND: {
+            printf("[RECEIVED] ID_COMMAND\n");
+            char reply[128];
+            int n = unit_id_reply(reply, sizeof(reply));
+            udp_server.write((const uint8_t *)reply, (size_t)n);
             break;
         }
 

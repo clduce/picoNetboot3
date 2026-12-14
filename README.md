@@ -109,6 +109,17 @@ Network settings are stored in the onboard FRAM so each board can be configured 
 
 If the EEPROM can't be read (no ACK, or the I2C bus times out), the bootloader logs a `[ WARN  ]` line and uses the defaults in `definitions.h`: IP 192.168.0.124, mask 255.255.255.0, gateway 192.168.0.100, PLCA node ID 24, max nodes 25. The network plan puts the coordinator at .100 (node 0) and up to 22 MicroLabs at .101-.122 (nodes 1-22), so the fallback can't collide with a working board. The coordinator's node count must be at least 25 for node 24 to be able to transmit.
 
+### Unit identity and MAC address
+
+Every unit is identified by its **MicroLab ID**: the last 3 bytes of the RP2354's 64-bit unique chip ID, as 6 uppercase hex digits (for example `847954`). It's the ID the simulator shows when a MicroLab is plugged in (`microlabId`), and the app derives the same value. The bootloader prints it at boot and returns it with the `ID` command (v1.3.1+):
+
+```bash
+python companionScript/picoNetboot.py -i 192.168.0.104 --id
+# [+] Unit: id=847954 uid=0CD40B290F847954 board=PCB6019 bl=1.3.1 mac=0A:29:0F:84:79:55 jedec=EF4015
+```
+
+From v1.3.1 the bootloader uses the **same MAC address as the app**: chip ID bytes 2–7, unicast and locally administered, last bit flipped. The MAC no longer changes when the board jumps to the app. Before v1.3.1 the bootloader used Arduino's OUI `A8:61:0A` plus only the first 3 bytes of the chip ID.
+
 ### Temporary address (SET_NETWORK)
 
 A board on the fallback address can be given its intended address without touching the EEPROM:
@@ -169,6 +180,8 @@ python companionScript/picoNetboot.py -i <IP> [options]
 | `--crc-bootloader` | Query flash readback CRC for the bootloader region |
 | `--epboot` | Boot Experiment Processor into UF2 mode |
 | `--selftest` | Run hardware self-test suite |
+| `--id` | Print the unit identity: MicroLab ID, chip ID, board, version, MAC (v1.3.1+) |
+| `--id-short` | Print only the 6-character MicroLab ID (e.g. `847954`), nothing else; errors go to stderr with exit code 1. For scripts. Must be used alone (v1.3.1+) |
 | `--setnet IP --node N` | Give the board a temporary address and PLCA node ID (RAM only). Optional `--mask`, `--gw`, `--maxnodes`. Must be used alone |
 
 ### Flash Application Firmware
@@ -187,6 +200,20 @@ python companionScript/picoNetboot.py -i 192.168.0.105 -f my_app.bin --crct --cr
 
 ```bash
 python companionScript/picoNetboot.py -i 192.168.0.105 -v
+```
+
+### Query Unit Identity (v1.3.1+)
+
+```bash
+python companionScript/picoNetboot.py -i 192.168.0.105 --id
+```
+
+Prints the MicroLab ID, full chip ID, board, bootloader version, MAC and flash JEDEC ID on one line. Can be combined with `-v`.
+
+For scripts, `--id-short` prints only the ID:
+
+```bash
+ID=$(python companionScript/picoNetboot.py -i 192.168.0.105 --id-short)   # A4A582
 ```
 
 ### Boot Experiment Processor into UF2 Mode
@@ -310,6 +337,7 @@ All communication uses UDP. The host must first send `ACTIVATE_COMMAND (0xA5)` a
 | `READ_FLASH_BOOTLOADER_CRC_COMMAND` | `0x71` | — | 4 bytes LE: bootloader region CRC32 |
 | `SELFTEST_COMMAND` | `0x80` | — | formatted text log |
 | `PUT_EXPERIMENT_INTO_UF2_COMMAND` | `0x81` | — | empty ack |
+| `ID_COMMAND` | `0x91` | — | One line of ASCII text: `id=<MicroLab ID> uid=<chip ID> board=PCB60xx bl=x.y.z mac=<MAC> jedec=<ID>` (v1.3.1+; older versions send an empty reply) |
 | `SET_NETWORK_COMMAND` | `0x90` | `[ip:4] [mask:4] [gw:4] [node_id:1] [max_nodes:1]` (addresses in network byte order) | `0x01` (accepted, sent from the old address before switching) or `0x00` (rejected) |
 | `ACTIVATE_COMMAND` | `0xA5` | — | `picoNetboot3` (ASCII) |
 | `BOOTLOADER_UNLOCK_COMMAND` | `0xB0` | `[magic:4LE]` | `0x01` (accepted) or `0x00` (rejected) |
@@ -342,6 +370,7 @@ picoNetboot3-Arduino-vscode/
 │   ├── psram.h/.cpp           PSRAM probe for PCB6049 (QMI direct mode, runs from RAM)
 │   ├── netcfg.h/.cpp          Network settings validation and the SET_NETWORK hand-off block
 │   ├── heartbeat.h/.cpp       NetBoot pin heartbeat: bootloader state as a PWM period
+│   ├── unit_id.h/.cpp         MicroLab ID, chip ID and MAC (same formula as the app)
 │   ├── selftest.h             Self-test interface and SELFTEST_COUNT
 │   └── selftest.cpp           Hardware self-test suite (12 tests, 14 on PCB6049)
 ├── boards/
@@ -361,7 +390,8 @@ picoNetboot3-Arduino-vscode/
 
 | Version | Notes |
 |---|---|
-| 1.3.0 | Current. Supports PCB6019 and PCB6049 (board detected from GPIO7, debug UART TX on GPIO0 or GPIO44); board in `-v` reply and self-test log; PCB6049 self-tests for BMP585 and PSRAM; EEPROM reads time out and fall back to a default network (192.168.0.124, node 24); `SET_NETWORK` temporary address with hand-off to the app; flash limit corrected to 2 MB (fixes unprotected writes to the bootloader through the 2 MB alias), `READ` bounded; network MTU 1500 (replies over 1472 bytes were lost); `pbuf` leak fixed; JEDEC flash ID in the boot log; heartbeat on GPIO15 (period 50/100/150/200 ms by state) |
+| 1.3.1 | Current. `ID` command (0x91) and `picoNetboot.py --id`: MicroLab ID (as shown by the simulator), chip ID, board, version, MAC; MicroLab ID in the boot log and self-test header; bootloader MAC now the same as the app's (was Arduino OUI + 3 bytes of the chip ID) |
+| 1.3.0 | Supports PCB6019 and PCB6049 (board detected from GPIO7, debug UART TX on GPIO0 or GPIO44); board in `-v` reply and self-test log; PCB6049 self-tests for BMP585 and PSRAM; EEPROM reads time out and fall back to a default network (192.168.0.124, node 24); `SET_NETWORK` temporary address with hand-off to the app; flash limit corrected to 2 MB (fixes unprotected writes to the bootloader through the 2 MB alias), `READ` bounded; network MTU 1500 (replies over 1472 bytes were lost); `pbuf` leak fixed; JEDEC flash ID in the boot log; heartbeat on GPIO15 (period 50/100/150/200 ms by state) |
 | 1.2.0 | Two-step bootloader self-update, expanded CRC commands, RTC/ADC test improvements |
 | 1.1.0 | Self-test suite (12 tests), initial bootloader self-update, RP2350B board fix |
 | 1.0.x | Initial release — application flash, CRC verification, EP UF2 boot |

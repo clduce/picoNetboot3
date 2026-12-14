@@ -136,7 +136,7 @@
 // A version code to inform the host of the bootloader capability
 #define PICONETBOOT3_MAJOR_VERSION 1
 #define PICONETBOOT3_MINOR_VERSION 3
-#define PICONETBOOT3_PATCH_VERSION 0
+#define PICONETBOOT3_PATCH_VERSION 1
 
 // Offset of the application code
 #define PICONETBOOT3_APPCODE_OFFSET (128 * 1024)
@@ -167,6 +167,10 @@
    network order (a.b.c.d as 4 bytes). Reply 0x01 accepted / 0x00 rejected, sent
    from the OLD address; the board then switches. */
 #define SET_NETWORK_COMMAND 0x90
+/* Unit identity (v1.3.1). Request: [CMD]. Reply: one line of ASCII text,
+   "id=847954 uid=<16 hex> board=PCB6019 bl=1.3.1 mac=<MAC> jedec=EF4015".
+   id = MicroLab ID shown by the simulator (last 3 bytes of the chip ID). */
+#define ID_COMMAND 0x91
 #define ACTIVATE_COMMAND 0xA5
 
 /* Bootloader self-update support.

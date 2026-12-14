@@ -40,6 +40,7 @@ READ_FLASH_BOOTLOADER_CRC_COMMAND   = 0x71  # Read flash readback CRC for the bo
 SELFTEST_COMMAND                    = 0x80  # Run hardware self-tests
 PUT_EXPERIMENT_INTO_UF2_COMMAND     = 0x81  # Boot EP into UF2 mode
 SET_NETWORK_COMMAND                 = 0x90  # Temporary IP / PLCA node (RAM only)
+ID_COMMAND                          = 0x91  # Unit identity text (bootloader v1.3.1+)
 ACTIVATE_COMMAND                    = 0xA5  # Activate bootloader session
 BOOTLOADER_UNLOCK_COMMAND           = 0xB0  # Unlock bootloader flash region
 
@@ -142,6 +143,26 @@ def put_experiment_processor_into_UF2_boot(sock, ip, port, command):
     """
     packet = struct.pack("<B", command)
     sock.sendto(packet, (ip, port))
+
+
+# ==================================================================================
+def query_id(sock, ip, port):
+    """
+    Send ID_COMMAND and return the board's identity line, for example
+    "id=847954 uid=0CD40B290F847954 board=PCB6019 bl=1.3.1 mac=0A:29:0F:84:79:55 jedec=EF4015".
+    id is the MicroLab ID the simulator shows. Returns None on no reply or on an
+    empty reply (bootloaders before v1.3.1 don't know the command).
+    """
+    sock.sendto(struct.pack("<B", ID_COMMAND), (ip, port))
+    try:
+        data, _ = sock.recvfrom(256)
+    except socket.timeout:
+        print("[-] Timeout waiting for ID response.")
+        return None
+    if not data:
+        print("[-] Empty ID reply: the bootloader is older than v1.3.1.")
+        return None
+    return data.decode(errors="replace")
 
 
 # ==================================================================================
@@ -366,6 +387,14 @@ def main():
         help="Query and display the bootloader version"
     )
     parser.add_argument(
+        "--id", action="store_true",
+        help="Query the unit identity: MicroLab ID, chip ID, board, version, MAC (v1.3.1+)"
+    )
+    parser.add_argument(
+        "--id-short", action="store_true",
+        help="Print only the 6-character MicroLab ID (e.g. 847954) and nothing else. Must be used alone"
+    )
+    parser.add_argument(
         "--epboot", action="store_true",
         help="Power on the Experiment Processor and boot it into UF2 mode"
     )
@@ -379,7 +408,7 @@ def main():
     # --unlockbootloader is exclusive — no other action flags allowed
     if args.unlockbootloader:
         other_actions = [args.file, args.bootloader, args.crct, args.crc_application,
-                         args.crc_bootloader, args.go, args.ver, args.epboot, args.selftest]
+                         args.crc_bootloader, args.go, args.ver, args.id, args.epboot, args.selftest]
         if any(other_actions):
             parser.error("--unlockbootloader must be used alone (only -i and -p are allowed with it).")
 
@@ -392,11 +421,35 @@ def main():
         if args.node is None:
             parser.error("--setnet requires --node.")
         if any([args.file, args.unlockbootloader, args.crct, args.crc_application,
-                args.crc_bootloader, args.go, args.ver, args.epboot, args.selftest]):
+                args.crc_bootloader, args.go, args.ver, args.id, args.epboot, args.selftest]):
             parser.error("--setnet must be used alone (with --node, --mask, --gw, --maxnodes).")
 
+    if args.id_short and any([args.file, args.bootloader, args.unlockbootloader, args.crct,
+                              args.crc_application, args.crc_bootloader, args.go, args.ver,
+                              args.id, args.epboot, args.selftest, args.setnet]):
+        parser.error("--id-short must be used alone (only -i and -p are allowed with it).")
+
+    if args.id_short:
+        # Quiet mode for scripts: stdout gets only the ID; errors go to stderr, exit 1.
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.settimeout(1.5)
+        try:
+            sock.sendto(struct.pack("<B", ACTIVATE_COMMAND), (args.ip, args.port))
+            sock.recvfrom(1024)
+            sock.sendto(struct.pack("<B", ID_COMMAND), (args.ip, args.port))
+            data, _ = sock.recvfrom(256)
+        except socket.timeout:
+            print("no reply from the bootloader", file=sys.stderr)
+            sys.exit(1)
+        fields = dict(kv.split("=", 1) for kv in data.decode(errors="replace").split() if "=" in kv)
+        if "id" not in fields:
+            print("no ID in the reply (bootloader older than v1.3.1?)", file=sys.stderr)
+            sys.exit(1)
+        print(fields["id"])
+        sys.exit(0)
+
     if not any([args.file, args.unlockbootloader, args.crct, args.crc_application,
-                args.crc_bootloader, args.go, args.ver, args.epboot, args.selftest, args.setnet]):
+                args.crc_bootloader, args.go, args.ver, args.id, args.epboot, args.selftest, args.setnet]):
         parser.error("Provide at least one action flag.")
 
     # ==========================================
@@ -453,6 +506,12 @@ def main():
         version = query_version(sock, args.ip, args.port)
         if version:
             print(f"[+] Bootloader version: {version}")
+
+    if args.id:
+        ident = query_id(sock, args.ip, args.port)
+        if ident is None:
+            sys.exit(1)
+        print(f"[+] Unit: {ident}")
 
     # ==========================================
     # Bootloader unlock (step 1 of 2 for BL update)
