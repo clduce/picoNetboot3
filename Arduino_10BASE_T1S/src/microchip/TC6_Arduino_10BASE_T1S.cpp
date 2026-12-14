@@ -36,7 +36,11 @@ namespace TC6
  **************************************************************************************/
 
 #define TC6LwIP_HOSTNAME            "tc6"
+/* Receive buffer for one whole Ethernet frame (header + 1500-byte payload + FCS fits). */
 #define TC6LwIP_MTU                 (1536u)
+/* IP MTU given to lwIP. Must be the standard 1500: with 1536 lwIP sent IP packets
+   up to 1536 bytes (UDP replies over 1472 bytes), which Ethernet hosts drop. */
+#define TC6LwIP_IP_MTU              (1500u)
 
 /**************************************************************************************
  * GLOBAL CONSTANTS
@@ -236,6 +240,20 @@ bool TC6_Arduino_10BASE_T1S::enablePlca()
   return TC6Regs_SetPlca(_lw.tc.tc6, true, _t1s_plca_settings.nodeId(), _t1s_plca_settings.nodeCount());
 }
 
+bool TC6_Arduino_10BASE_T1S::setNetwork(IPAddress const ip_addr,
+                                        IPAddress const network_mask,
+                                        IPAddress const gateway,
+                                        T1SPlcaSettings const t1s_plca_settings)
+{
+  ip4_addr_t ip, mask, gw;
+  IP4_ADDR(&ip,   ip_addr[0],      ip_addr[1],      ip_addr[2],      ip_addr[3]);
+  IP4_ADDR(&mask, network_mask[0], network_mask[1], network_mask[2], network_mask[3]);
+  IP4_ADDR(&gw,   gateway[0],      gateway[1],      gateway[2],      gateway[3]);
+  netif_set_addr(&_lw.ip.netint, &ip, &mask, &gw);
+  _t1s_plca_settings = t1s_plca_settings;
+  return enablePlca();
+}
+
 bool TC6_Arduino_10BASE_T1S::sendWouldBlock()
 {
   TC6_RawTxSegment *dummySeg;
@@ -289,7 +307,7 @@ static err_t lwIpInit(struct netif *netif)
   netif->output = etharp_output;
   netif->linkoutput = lwIpOut;
   netif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET;
-  netif->mtu = TC6LwIP_MTU;
+  netif->mtu = TC6LwIP_IP_MTU;
   netif->hwaddr_len = ETHARP_HWADDR_LEN;
   (void) memcpy(netif->name, TC6LwIP_HOSTNAME, 2);
   (void) memcpy(netif->hwaddr, lw->ip.mac, NETIF_MAX_HWADDR_LEN);

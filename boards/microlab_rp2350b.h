@@ -17,8 +17,11 @@
 #define PICO_FLASH_SPI_CLKDIV 2
 #endif
 
+/* RP2354A/B: 2 MB of in-package flash. Must match the real part: the bootloader
+   uses this to bound PROGRAM/ERASE/READ, and flash above 2 MB aliases back to 0
+   (a write at 0x200000 would land on the bootloader). */
 #ifndef PICO_FLASH_SIZE_BYTES
-#define PICO_FLASH_SIZE_BYTES (4 * 1024 * 1024)
+#define PICO_FLASH_SIZE_BYTES (2 * 1024 * 1024)
 #endif
 
 #ifndef PICO_BOOT_STAGE2_CHOOSE_W25Q080

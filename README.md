@@ -45,9 +45,11 @@ A second RP2350B on the same board, connected to the CP via:
 0x00000000  ┌─────────────────┐
             │   Bootloader    │  128 KB  (this firmware)
 0x00020000  ├─────────────────┤
-            │ Application code│  remainder of flash
-            └─────────────────┘
+            │ Application code│  remainder of the 2 MB flash (RP2354)
+0x00200000  └─────────────────┘
 ```
+
+The RP2354 has 2 MB of in-package flash (`PICO_FLASH_SIZE_BYTES`). The bootloader refuses `READ`, `PROGRAM` and `ERASE` beyond it, because addresses above 2 MB alias back to 0. At boot it prints the flash's JEDEC ID and the size it reports, next to this limit.
 
 ---
 
@@ -105,9 +107,39 @@ Network settings are stored in the onboard FRAM so each board can be configured 
 | 0x10 | PLCA Node ID |
 | 0x11 | PLCA Max Nodes |
 
-If the EEPROM can't be read (no ACK, or the I2C bus times out), the bootloader logs a `[ WARN  ]` line and uses the defaults in `definitions.h`: IP 192.168.0.110, mask 255.255.255.0, gateway 192.168.0.1, PLCA node ID 7, max nodes 8. These defaults are temporary until a collision-free scheme is chosen.
+If the EEPROM can't be read (no ACK, or the I2C bus times out), the bootloader logs a `[ WARN  ]` line and uses the defaults in `definitions.h`: IP 192.168.0.124, mask 255.255.255.0, gateway 192.168.0.100, PLCA node ID 24, max nodes 25. The network plan puts the coordinator at .100 (node 0) and up to 22 MicroLabs at .101-.122 (nodes 1-22), so the fallback can't collide with a working board. The coordinator's node count must be at least 25 for node 24 to be able to transmit.
+
+### Temporary address (SET_NETWORK)
+
+A board on the fallback address can be given its intended address without touching the EEPROM:
+
+```bash
+python companionScript/picoNetboot.py -i 192.168.0.124 --setnet 192.168.0.107 --node 7
+```
+
+`--mask` (default 255.255.255.0), `--gw` (default 192.168.0.100) and `--maxnodes` (default 25) are optional. The board replies from its old address, switches, and the script confirms it answers on the new one. The bootloader refuses node ID 0 (the coordinator), a node ID not below max nodes, a non-contiguous mask, a host address of 0 or broadcast, and a gateway outside the subnet.
+
+The settings are kept in RAM only, in a hand-off block in watchdog scratch registers 0-3 (layout in `src/netcfg.h`). Network settings are chosen in this order: the hand-off block, then the EEPROM, then the fallback.
+
+| Event | Temporary address |
+|---|---|
+| `GO_TO_APPCODE`, SWD reset, software or watchdog reboot | Kept. The app can read the same block |
+| Carrier reset (nRESET, the RP2354 RUN pin) or power cycle | Cleared. The board returns to its EEPROM settings |
 
 The bootloader UDP server listens on **port 8888**.
+
+### Heartbeat (GPIO15)
+
+At power-up the port processor drives NetBoot (CON1.12 → R24 → GPIO15) low to select the bootloader. When NetBoot is disabled it makes the pin an input, measures the time between **falling edges** and shows it in ms on the dev dashboard (`port:heartbeat-period`). While in bootloader mode the CP drives GPIO15 with a 50 % square wave from PWM slice 7 B; its period gives the state:
+
+| Period | Bootloader state |
+|---|---|
+| 50 ms | Idle, address from the port EEPROM |
+| 100 ms | Idle, on the fallback address (192.168.0.124) or a temporary `SET_NETWORK` address |
+| 150 ms | Busy: flash program or erase, or self-test (held 2 s after the last one) |
+| 200 ms | Fatal: network start-up failed, bootloader halted |
+
+Periods of 250 ms and up are for the application. The port processor reports signal loss (0xFFFF) after about 2 s without an edge. The PWM keeps running while interrupts are masked for flash erases, so the period stays exact. While NetBoot is enabled the port processor holds the pin low; the CP's high half-cycles then fight it through R24 (about 3 mA, harmless) and the dashboard shows no useful value. The heartbeat stops and GPIO15 returns to an input before the jump to the application; when the app starts directly at power-up the bootloader never drives it.
 
 ---
 
@@ -137,6 +169,7 @@ python companionScript/picoNetboot.py -i <IP> [options]
 | `--crc-bootloader` | Query flash readback CRC for the bootloader region |
 | `--epboot` | Boot Experiment Processor into UF2 mode |
 | `--selftest` | Run hardware self-test suite |
+| `--setnet IP --node N` | Give the board a temporary address and PLCA node ID (RAM only). Optional `--mask`, `--gw`, `--maxnodes`. Must be used alone |
 
 ### Flash Application Firmware
 
@@ -277,6 +310,7 @@ All communication uses UDP. The host must first send `ACTIVATE_COMMAND (0xA5)` a
 | `READ_FLASH_BOOTLOADER_CRC_COMMAND` | `0x71` | — | 4 bytes LE: bootloader region CRC32 |
 | `SELFTEST_COMMAND` | `0x80` | — | formatted text log |
 | `PUT_EXPERIMENT_INTO_UF2_COMMAND` | `0x81` | — | empty ack |
+| `SET_NETWORK_COMMAND` | `0x90` | `[ip:4] [mask:4] [gw:4] [node_id:1] [max_nodes:1]` (addresses in network byte order) | `0x01` (accepted, sent from the old address before switching) or `0x00` (rejected) |
 | `ACTIVATE_COMMAND` | `0xA5` | — | `picoNetboot3` (ASCII) |
 | `BOOTLOADER_UNLOCK_COMMAND` | `0xB0` | `[magic:4LE]` | `0x01` (accepted) or `0x00` (rejected) |
 
@@ -306,6 +340,8 @@ picoNetboot3-Arduino-vscode/
 │   ├── picoNetboot3.cpp       UDP command handler, flash write/erase engine
 │   ├── board.h/.cpp           Board revision detection (GPIO7: PCB6019 / PCB6049)
 │   ├── psram.h/.cpp           PSRAM probe for PCB6049 (QMI direct mode, runs from RAM)
+│   ├── netcfg.h/.cpp          Network settings validation and the SET_NETWORK hand-off block
+│   ├── heartbeat.h/.cpp       NetBoot pin heartbeat: bootloader state as a PWM period
 │   ├── selftest.h             Self-test interface and SELFTEST_COUNT
 │   └── selftest.cpp           Hardware self-test suite (12 tests, 14 on PCB6049)
 ├── boards/
@@ -313,7 +349,8 @@ picoNetboot3-Arduino-vscode/
 ├── Arduino_10BASE_T1S/        Microchip TC6 / 10BASE-T1S Arduino library (ported)
 ├── arduino_shim/              Minimal Arduino API shim (SPI, IPAddress, etc.)
 ├── companionScript/
-│   └── picoNetboot.py         Python client / flash tool
+│   ├── picoNetboot.py         Python client / flash tool
+│   └── verify_bootloader.py   Release verification of every UDP command (see docs/)
 ├── CMakeLists.txt
 └── lwipopts.h                 lwIP configuration
 ```
@@ -324,7 +361,7 @@ picoNetboot3-Arduino-vscode/
 
 | Version | Notes |
 |---|---|
-| 1.3.0 | Current. Supports PCB6019 and PCB6049 (board detected from GPIO7, debug UART TX on GPIO0 or GPIO44); board in `-v` reply and self-test log; PCB6049 self-tests for BMP585 and PSRAM; EEPROM reads time out and fall back to a default network (192.168.0.110) |
+| 1.3.0 | Current. Supports PCB6019 and PCB6049 (board detected from GPIO7, debug UART TX on GPIO0 or GPIO44); board in `-v` reply and self-test log; PCB6049 self-tests for BMP585 and PSRAM; EEPROM reads time out and fall back to a default network (192.168.0.124, node 24); `SET_NETWORK` temporary address with hand-off to the app; flash limit corrected to 2 MB (fixes unprotected writes to the bootloader through the 2 MB alias), `READ` bounded; network MTU 1500 (replies over 1472 bytes were lost); `pbuf` leak fixed; JEDEC flash ID in the boot log; heartbeat on GPIO15 (period 50/100/150/200 ms by state) |
 | 1.2.0 | Two-step bootloader self-update, expanded CRC commands, RTC/ADC test improvements |
 | 1.1.0 | Self-test suite (12 tests), initial bootloader self-update, RP2350B board fix |
 | 1.0.x | Initial release — application flash, CRC verification, EP UF2 boot |

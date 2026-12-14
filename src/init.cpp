@@ -5,9 +5,11 @@
 #include "hardware/spi.h"
 #include "hardware/uart.h"
 #include "hardware/gpio.h"
+#include "hardware/flash.h"
 #include "pico/stdio_uart.h"
 #include "pico/stdlib.h"
 #include <stdio.h>
+#include "heartbeat.h"
 
 /* Globals owned by main.cpp */
 extern HardwareSPI SPI1;
@@ -27,6 +29,33 @@ void init_LAN_10BASET_1S();
 void init_debug_uart() {
     stdio_uart_init_full(uart0, 115200, (int)board_uart0_tx_pin(), PIN_UART0_RX);
     sleep_ms(1);
+}
+
+/* --------------------------------------------------------------------------
+   Report the flash chip's JEDEC ID and the size it encodes, next to the
+   compile-time limit the bootloader enforces (PICO_FLASH_SIZE_BYTES).
+   Informational only: the limit stays fixed. The capacity byte is log2 of the
+   size in bytes (0x15 = 2 MB). Safe here because the bootloader runs from RAM
+   (flash_do_cmd briefly suspends XIP).
+   -------------------------------------------------------------------------- */
+void print_flash_info() {
+    uint8_t tx[4] = {0x9F, 0, 0, 0};
+    uint8_t rx[4] = {0};
+    flash_do_cmd(tx, rx, sizeof(tx));
+
+    uint8_t const cap = rx[3];
+    uint32_t const limit = (uint32_t)PICO_FLASH_SIZE_BYTES;
+    if (cap >= 0x10 && cap <= 0x20) {
+        uint32_t const detected = 1u << cap;
+        printf("[ INFO  ] Flash: JEDEC %02X %02X %02X -> %lu KB, limit %lu KB\n",
+               rx[1], rx[2], cap, (unsigned long)(detected / 1024), (unsigned long)(limit / 1024));
+        if (detected != limit)
+            printf("[ WARN  ] Flash size mismatch: chip reports %lu KB, bootloader limit is %lu KB\n",
+                   (unsigned long)(detected / 1024), (unsigned long)(limit / 1024));
+    } else {
+        printf("[ WARN  ] Flash: JEDEC %02X %02X %02X, size not recognised, limit %lu KB\n",
+               rx[1], rx[2], cap, (unsigned long)(limit / 1024));
+    }
 }
 
 /* --------------------------------------------------------------------------
@@ -105,7 +134,8 @@ void Deinit() {
     printf("[ INFO  ] Deinitializing. Prepare to run application...\n");
     sleep_ms(100);
 
-    /* 1. Disable PHY IRQ before anything else */
+    /* 1. Stop the heartbeat (GPIO15 back to an input) and disable the PHY IRQ */
+    heartbeat_stop();
     gpio_set_irq_enabled(PIN_LAN_IRQ, GPIO_IRQ_EDGE_FALL, false);
 
     /* 2. Shut down peripheral hardware */

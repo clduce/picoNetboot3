@@ -39,10 +39,12 @@ uint8_t  reserved_program_data[FLASH_PAGE_SIZE];
    Forward declarations
    -------------------------------------------------------------------------- */
 void init_debug_uart();
+void print_flash_info();
 void Init();
 void picoNetboot3_go_to_appcode();
 void picoNetboot3_t1s_service();
 void picoNetboot3_reserved_command_handler();
+#include "heartbeat.h"
 
 /* --------------------------------------------------------------------------
    Entry point.
@@ -62,6 +64,7 @@ int main() {
     printf("[ INFO  ] Board: %s (GPIO%d %s), debug UART TX on GPIO%u\n",
            board_name(), PIN_BOARD_ID, board_rev() == BOARD_PCB6049 ? "low" : "high",
            board_uart0_tx_pin());
+    print_flash_info();
 
     gpio_init(PIN_NETBOOT_HEARTBEAT);
     gpio_set_dir(PIN_NETBOOT_HEARTBEAT, GPIO_IN);
@@ -76,10 +79,13 @@ int main() {
     }
 
     printf("[ INFO  ] Netboot pin is low. Running bootloader\n");
+    /* From here GPIO15 is the heartbeat output (see heartbeat.h) */
+    heartbeat_start();
     Init();
 
     while (1) {
         picoNetboot3_t1s_service();
         picoNetboot3_reserved_command_handler();
+        heartbeat_poll();
     }
 }

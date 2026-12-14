@@ -48,11 +48,14 @@
 #define I2C_TIMEOUT_US   10000
 
 // Default network settings, used when the port EEPROM can't be read.
-// TODO: pick a default that fits within max_nodes and can't collide.
+// Network plan: coordinator (Pi usb0) 192.168.0.100 = PLCA node 0; up to 22 MicroLabs at
+// .101-.122 = nodes 1-22 (node ID = last octet - 100). The fallback uses .124 / node 24,
+// which no MicroLab uses. The coordinator's node count must be >= 25 so node 24 gets a
+// transmit opportunity (the MicroLab's own max-nodes value is ignored unless it is node 0).
 #define DEFAULT_IP_0            192
 #define DEFAULT_IP_1            168
 #define DEFAULT_IP_2            0
-#define DEFAULT_IP_3            110
+#define DEFAULT_IP_3            124
 #define DEFAULT_NETMASK_0       255
 #define DEFAULT_NETMASK_1       255
 #define DEFAULT_NETMASK_2       255
@@ -60,9 +63,9 @@
 #define DEFAULT_GATEWAY_0       192
 #define DEFAULT_GATEWAY_1       168
 #define DEFAULT_GATEWAY_2       0
-#define DEFAULT_GATEWAY_3       1
-#define DEFAULT_PLCA_NODE_ID    7
-#define DEFAULT_PLCA_MAX_NODES  8
+#define DEFAULT_GATEWAY_3       100
+#define DEFAULT_PLCA_NODE_ID    24
+#define DEFAULT_PLCA_MAX_NODES  25
 
 // ADS1015 alert/ready output — active low, open-drain
 #define PIN_ADC_ALERT    6
@@ -159,6 +162,11 @@
 #define READ_FLASH_BOOTLOADER_CRC_COMMAND 0x71
 #define SELFTEST_COMMAND 0x80
 #define PUT_EXPERIMENT_INTO_UF2_COMMAND 0x81
+/* Temporary network settings (RAM only, see netcfg.h).
+   Packet: [CMD][IP 4][mask 4][gateway 4][node_id 1][max_nodes 1], addresses in
+   network order (a.b.c.d as 4 bytes). Reply 0x01 accepted / 0x00 rejected, sent
+   from the OLD address; the board then switches. */
+#define SET_NETWORK_COMMAND 0x90
 #define ACTIVATE_COMMAND 0xA5
 
 /* Bootloader self-update support.

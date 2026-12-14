@@ -10,6 +10,7 @@ self-update.
 Usage examples:
   Flash application:        python picoNetboot.py -i 192.168.0.105 -f app.bin
   Run self-test:            python picoNetboot.py -i 192.168.0.105 --selftest
+  Temporary address:        python picoNetboot.py -i 192.168.0.124 --setnet 192.168.0.107 --node 7
   Update bootloader (2 steps):
     Step 1 — unlock:        python picoNetboot.py -i 192.168.0.105 --unlockbootloader
     Step 2 — program:       python picoNetboot.py -i 192.168.0.105 -f bootloader.bin -b
@@ -38,6 +39,7 @@ READ_FLASH_APP_CRC_COMMAND          = 0x70  # Read flash readback CRC for the ap
 READ_FLASH_BOOTLOADER_CRC_COMMAND   = 0x71  # Read flash readback CRC for the bootloader region
 SELFTEST_COMMAND                    = 0x80  # Run hardware self-tests
 PUT_EXPERIMENT_INTO_UF2_COMMAND     = 0x81  # Boot EP into UF2 mode
+SET_NETWORK_COMMAND                 = 0x90  # Temporary IP / PLCA node (RAM only)
 ACTIVATE_COMMAND                    = 0xA5  # Activate bootloader session
 BOOTLOADER_UNLOCK_COMMAND           = 0xB0  # Unlock bootloader flash region
 
@@ -266,6 +268,44 @@ def unlock_bootloader(sock, ip, port):
 
 
 # ==================================================================================
+def set_network(sock, ip, port, new_ip, node, mask, gw, max_nodes):
+    """
+    Send SET_NETWORK_COMMAND. The board answers 0x01 (accepted) or 0x00 (rejected)
+    from its current address, then switches to the new settings. They are kept in
+    RAM only: a carrier reset or power cycle returns the board to its EEPROM settings.
+    Returns True if the board accepted and then answers on the new address.
+    """
+    try:
+        packet = (struct.pack("<B", SET_NETWORK_COMMAND) + socket.inet_aton(new_ip) +
+                  socket.inet_aton(mask) + socket.inet_aton(gw) + struct.pack("<BB", node, max_nodes))
+    except OSError:
+        print("[!] Invalid IP, mask or gateway.")
+        return False
+    sock.sendto(packet, (ip, port))
+    try:
+        data, _ = sock.recvfrom(4)
+    except socket.timeout:
+        print("[-] Timeout waiting for set-network response.")
+        return False
+    if not data or data[0] != 0x01:
+        print("[!] Board rejected the settings (node ID 1-254 and below max nodes, valid mask, "
+              "host address not 0/broadcast, gateway in the subnet).")
+        return False
+    print(f"[+] Accepted. Board switching to {new_ip} (node {node}/{max_nodes}).")
+    time.sleep(1.0)
+    for _ in range(5):
+        sock.sendto(struct.pack("<B", ACTIVATE_COMMAND), (new_ip, port))
+        try:
+            data, _ = sock.recvfrom(1024)
+            print(f"[+] Board answers on {new_ip}: {data.rstrip(bytes([0])).decode(errors='ignore')}")
+            return True
+        except socket.timeout:
+            continue
+    print(f"[!] Board accepted but does not answer on {new_ip}.")
+    return False
+
+
+# ==================================================================================
 def main():
     parser = argparse.ArgumentParser(
         description="""MicroLab picoNetboot3 10BASE-T1S UDP bootloader client.
@@ -296,6 +336,15 @@ def main():
               "Must be used alone (only -i and -p allowed). "
               "Run -f file.bin -b immediately after.")
     )
+    parser.add_argument(
+        "--setnet", metavar="NEW_IP",
+        help=("Give the board a temporary IP address (RAM only; a carrier reset or power cycle "
+              "restores the EEPROM settings). Use with --node. Must be used alone.")
+    )
+    parser.add_argument("--node", type=int, help="PLCA node ID for --setnet (1-254)")
+    parser.add_argument("--mask", default="255.255.255.0", help="Netmask for --setnet")
+    parser.add_argument("--gw", default="192.168.0.100", help="Gateway for --setnet")
+    parser.add_argument("--maxnodes", type=int, default=25, help="PLCA max nodes for --setnet")
     parser.add_argument(
         "--crct", action="store_true",
         help="Query the transfer CRC accumulated over the last programming session"
@@ -339,8 +388,15 @@ def main():
         parser.error("-b/--bootloader requires -f/--file.")
 
     # At least one action must be specified
-    if not any([args.file, args.unlockbootloader, args.crct, args.crc_application,
+    if args.setnet:
+        if args.node is None:
+            parser.error("--setnet requires --node.")
+        if any([args.file, args.unlockbootloader, args.crct, args.crc_application,
                 args.crc_bootloader, args.go, args.ver, args.epboot, args.selftest]):
+            parser.error("--setnet must be used alone (with --node, --mask, --gw, --maxnodes).")
+
+    if not any([args.file, args.unlockbootloader, args.crct, args.crc_application,
+                args.crc_bootloader, args.go, args.ver, args.epboot, args.selftest, args.setnet]):
         parser.error("Provide at least one action flag.")
 
     # ==========================================
@@ -387,6 +443,11 @@ def main():
     except socket.timeout:
         print("[!] Activation timeout. Target not responding. Aborting.")
         sys.exit(1)
+
+    if args.setnet:
+        ok = set_network(sock, args.ip, args.port, args.setnet, args.node,
+                         args.mask, args.gw, args.maxnodes)
+        sys.exit(0 if ok else 1)
 
     if args.ver:
         version = query_version(sock, args.ip, args.port)

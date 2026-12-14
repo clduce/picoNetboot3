@@ -132,6 +132,13 @@ public:
    */
   bool enablePlca();
 
+  /* picoNetboot3 addition: change the IP settings and PLCA node ID/count while
+     running. The PLCA registers are written from service(). */
+  bool setNetwork(IPAddress const ip_addr,
+                  IPAddress const network_mask,
+                  IPAddress const gateway,
+                  T1SPlcaSettings const t1s_plca_settings);
+
   /**
    * @brief Checks if sending data would block.
    *

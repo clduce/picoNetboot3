@@ -1,5 +1,7 @@
 #include "definitions.h"
 #include "fram_i2c.h"
+#include "netcfg.h"
+#include "heartbeat.h"
 #include "Arduino_10BASE_T1S_UDP.h"
 #include "microchip/TC6_Arduino_10BASE_T1S.h"
 #include "MacAddress.h"
@@ -21,11 +23,6 @@ extern Arduino_10BASE_T1S_UDP        udp_server;
    defaults in definitions.h, so the bootloader stays reachable even when
    the EEPROM or the I2C bus is dead. Returns true if the EEPROM was used.
    -------------------------------------------------------------------------- */
-struct NetSettings {
-    uint8_t ip[4], mask[4], gw[4];
-    uint8_t plca_node_id, plca_max_nodes;
-};
-
 static bool read_net_settings(NetSettings &n) {
     uint8_t ipblock[12];   /* IP, subnet mask, gateway: FRAM 0..11 */
     uint8_t plca[2];       /* node ID, max nodes: FRAM 16..17 */
@@ -76,11 +73,19 @@ static void __not_in_flash_func(t1s_gpio_irq_handler)(uint gpio, uint32_t events
 void init_LAN_10BASET_1S() {
     printf("[ INFO  ] 0\n");
     NetSettings net;
-    bool const from_eeprom = read_net_settings(net);
-    printf("[ INFO  ] 1\n");
-    if (!from_eeprom)
+    const char *source;
+    bool from_eeprom = false;
+    if (netcfg_load(net)) {
+        source = "SET_NETWORK (temporary, RAM)";
+    } else if (read_net_settings(net)) {
+        source = "port EEPROM";
+        from_eeprom = true;
+    } else {
+        source = "DEFAULTS";
         printf("[ WARN  ] Port EEPROM read failed (0x%02X on I2C1). Using default network settings\n",
                I2C_ADDR_FRAM);
+    }
+    printf("[ INFO  ] 1\n");
 
     uint8_t const T1S_PLCA_NODE_ID   = net.plca_node_id;
     uint8_t const T1S_PLCA_MAX_NODES = net.plca_max_nodes;
@@ -104,6 +109,7 @@ void init_LAN_10BASET_1S() {
     /* Initialize the SPI + PHY hardware (TC6_Io resets the LAN chip here) */
     if (!t1s_io.begin()) {
         printf("[ ERROR ] TC6_Io::begin() failed.\n");
+        heartbeat_fatal();
         while (1);
     }
 
@@ -113,9 +119,11 @@ void init_LAN_10BASET_1S() {
     if (!t1s_phy.begin(ip_addr, network_mask, gateway,
                        mac_addr, t1s_plca_settings, t1s_default_mac_settings)) {
         printf("[ ERROR ] t1s_phy.begin() failed.\n");
+        heartbeat_fatal();
         while (1);
     }
-    printf("[ INFO  ] Network settings from %s\n", from_eeprom ? "port EEPROM" : "DEFAULTS");
+    printf("[ INFO  ] Network settings from %s\n", source);
+    heartbeat_set_idle(from_eeprom ? HEARTBEAT_IDLE_MS : HEARTBEAT_ALT_ADDR_MS);
     printf("[NETWORK] IP : %u.%u.%u.%u\n", ip_addr[0], ip_addr[1], ip_addr[2], ip_addr[3]);
     printf("[NETWORK] NM : %u.%u.%u.%u\n", network_mask[0], network_mask[1], network_mask[2], network_mask[3]);
     printf("[NETWORK] GW : %u.%u.%u.%u\n", gateway[0], gateway[1], gateway[2], gateway[3]);
@@ -125,6 +133,26 @@ void init_LAN_10BASET_1S() {
 
     if (!udp_server.begin(UDP_SERVER_LOCAL_PORT)) {
         printf("[ ERROR ] UDP Server begin failed\n");
+        heartbeat_fatal();
         while (1);
     }
+}
+
+/* --------------------------------------------------------------------------
+   Apply new network settings while running (SET_NETWORK_COMMAND). The caller
+   has validated them and already sent its reply from the old address.
+   -------------------------------------------------------------------------- */
+bool lan_apply_network(const NetSettings &n) {
+    T1SPlcaSettings const plca{n.plca_node_id, n.plca_max_nodes, 0, 128};
+    bool ok = t1s_phy.setNetwork(IPAddress(n.ip[0], n.ip[1], n.ip[2], n.ip[3]),
+                                 IPAddress(n.mask[0], n.mask[1], n.mask[2], n.mask[3]),
+                                 IPAddress(n.gw[0], n.gw[1], n.gw[2], n.gw[3]),
+                                 plca);
+    printf("[NETWORK] SET_NETWORK %s: IP %u.%u.%u.%u  NM %u.%u.%u.%u  GW %u.%u.%u.%u  Node %u/%u\n",
+           ok ? "applied" : "FAILED",
+           n.ip[0], n.ip[1], n.ip[2], n.ip[3], n.mask[0], n.mask[1], n.mask[2], n.mask[3],
+           n.gw[0], n.gw[1], n.gw[2], n.gw[3], n.plca_node_id, n.plca_max_nodes);
+    if (ok)
+        heartbeat_set_idle(HEARTBEAT_ALT_ADDR_MS);
+    return ok;
 }
